@@ -1,7 +1,8 @@
 import { buildSeed, PEER_SEEDS, THIS_DEVICE_ID, type Seed } from '@/data/seed'
 import { stockLevel, adjustmentDelta, validateAdjustment, validateCategoryName, validateProduct } from '@/domain/rules'
 import type { ChangeDraft, RemoteChange, SyncSnapshot } from '@/domain/sync'
-import { compareRetailVersions, type RetailCatalog, type RetailOperation, type RetailVersion, type VersionedRetailOperation } from '@/domain/retailSync'
+import type { RetailCatalog, RetailOperation, VersionedRetailOperation } from '@/domain/retailSync'
+import { projectRetailState } from '@/domain/retailProjection'
 import { EscrowedStock, type EscrowedStockState, type StockOperation } from '@/domain/stock'
 import {
   RepositoryError,
@@ -32,15 +33,14 @@ interface DataSet {
   /** Identifiers of removed products; kept so removals can propagate. */
   tombstones: string[]
   stocks: Record<string, EscrowedStockState>
-  versioned?: {
-    applied: string[]
-    productFields: Record<string, Record<string, RetailVersion>>
-    productTombstones: Record<string, RetailVersion>
-    productRestores: Record<string, RetailVersion>
-    categoryFields: Record<string, Record<string, RetailVersion>>
-    categoryTombstones: Record<string, RetailVersion>
-    deferredProductOps?: Record<string, VersionedRetailOperation[]>
+  /** Baseline snapshot before versionedLog operations; projected via projectRetailState. */
+  base?: {
+    products: Product[]
+    categories: Category[]
+    stocks: Record<string, EscrowedStockState>
   }
+  /** Unordered set of local and remote versioned operations applied on top of `base`. */
+  versionedLog?: VersionedRetailOperation[]
 }
 
 const DATA_KEY = 'syncdesk.data.v1'
@@ -84,7 +84,12 @@ export class MockRepository implements Repository {
       if (!this.data.stocks[product.id])
         this.data.stocks[product.id] = EscrowedStock.create(engine.replicaId, product.stock, `${product.id}:${engine.replicaId}`).stateSnapshot()
     }
-    this.data.versioned ??= { applied: [], productFields: {}, productTombstones: {}, productRestores: {}, categoryFields: {}, categoryTombstones: {} }
+    this.data.base ??= {
+      products: structuredClone(this.data.products),
+      categories: structuredClone(this.data.categories),
+      stocks: structuredClone(this.data.stocks),
+    }
+    this.data.versionedLog ??= []
     engine.subscribe(() => this.emit())
     engine.setMergeHandler((change) => this.applyRemote(change))
     engine.setVersionedOperationHandler((operation, source) => this.applyVersionedOperation(operation, source))
@@ -109,6 +114,12 @@ export class MockRepository implements Repository {
     this.data = { categories: seed.categories, products: seed.products, adjustments: seed.adjustments, tombstones: [], stocks: {} }
     for (const product of seed.products)
       this.data.stocks[product.id] = EscrowedStock.create(this.engine.replicaId, product.stock, `${product.id}:${this.engine.replicaId}`).stateSnapshot()
+    this.data.base = {
+      products: structuredClone(this.data.products),
+      categories: structuredClone(this.data.categories),
+      stocks: structuredClone(this.data.stocks),
+    }
+    this.data.versionedLog = []
     this.commit()
   }
 
@@ -171,6 +182,12 @@ export class MockRepository implements Repository {
         if (!pendingProductIds.has(product.id) && stockStates[product.id])
           this.data.stocks[product.id] = structuredClone(stockStates[product.id])
       }
+      this.data.base = {
+        products: structuredClone(this.data.products),
+        categories: structuredClone(this.data.categories),
+        stocks: structuredClone(this.data.stocks),
+      }
+      this.data.versionedLog = []
     })
 
   getRequestedStockRights = (remoteCatalog?: RetailCatalog): Record<string, number> => {
@@ -576,224 +593,45 @@ export class MockRepository implements Repository {
   }
 
   private applyVersionedOperation(operation: VersionedRetailOperation, source: 'local' | 'remote'): boolean {
-    const metadata = this.data.versioned!
-    if (metadata.applied.includes(operation.operationId)) return true
+    this.data.versionedLog ??= []
+    if (this.data.versionedLog.some((entry) => entry.operationId === operation.operationId)) return true
     if (source === 'remote' && operation.kind === 'category.delete') {
       const hasActiveProducts = this.data.products.some((product) => product.categoryId === operation.categoryId)
       if (hasActiveProducts) {
-        throw new RepositoryError(`Cannot apply remote category.delete for ${operation.categoryId}: category is still referenced by local products.`)
-      }
-    }
-    metadata.applied.push(operation.operationId)
-    if (source === 'local') {
-      if (operation.kind === 'product.restore') {
-        delete metadata.productTombstones[operation.productId]
-        metadata.productRestores[operation.productId] = operation.version
-        metadata.productFields[operation.productId] = Object.fromEntries(
-          Object.keys(operation.product).map((field) => [field, operation.version]),
+        throw new RepositoryError(
+          `Cannot apply remote category.delete for ${operation.categoryId}: category is still referenced by local products.`,
         )
-        if (!this.data.stocks[operation.productId]) {
-          this.data.stocks[operation.productId] = EscrowedStock.create(
-            this.engine.replicaId,
-            operation.product.stock,
-            `${operation.productId}:restore`,
-          ).stateSnapshot()
-        }
       }
-      if (operation.kind === 'product.delete') metadata.productTombstones[operation.productId] = operation.version
-      if (operation.kind === 'product.patch') {
-        const versions = metadata.productFields[operation.productId] ?? {}
-        for (const field of Object.keys(operation.changes)) versions[field] = operation.version
-        metadata.productFields[operation.productId] = versions
-      }
-      if (operation.kind === 'category.patch') {
-        if (typeof operation.changes.name === 'string') {
-          delete metadata.categoryTombstones[operation.categoryId]
-        }
-        const versions = metadata.categoryFields[operation.categoryId] ?? {}
-        for (const field of Object.keys(operation.changes)) versions[field] = operation.version
-        metadata.categoryFields[operation.categoryId] = versions
-      }
-      if (operation.kind === 'category.delete') metadata.categoryTombstones[operation.categoryId] = operation.version
-      if (
-        operation.kind === 'inventory.restock' ||
-        operation.kind === 'inventory.decrement' ||
-        operation.kind === 'inventory.transfer'
-      ) {
-        const product = this.data.products.find((item) => item.id === operation.productId)
-        const ledger = new EscrowedStock(
-          this.engine.replicaId,
-          this.data.stocks[operation.productId] ??
-            EscrowedStock.create(this.engine.replicaId, product?.stock ?? 0, `${operation.productId}:${this.engine.replicaId}`).stateSnapshot(),
-        )
-        ledger.apply(operation as StockOperation)
-        this.data.stocks[operation.productId] = ledger.stateSnapshot()
-        if (product) product.stock = ledger.value()
-      }
-      this.commit()
-      return true
     }
-    if (
-      operation.kind === 'inventory.restock' ||
-      operation.kind === 'inventory.decrement' ||
-      operation.kind === 'inventory.transfer'
-    ) {
-      const product = this.data.products.find((item) => item.id === operation.productId)
-      if (product) {
-        const ledger = new EscrowedStock(
-          this.engine.replicaId,
-          this.data.stocks[operation.productId] ??
-            EscrowedStock.create(this.engine.replicaId, product.stock, `${product.id}:${this.engine.replicaId}`).stateSnapshot(),
-        )
-        ledger.apply(operation as StockOperation)
-        this.data.stocks[operation.productId] = ledger.stateSnapshot()
-        product.stock = ledger.value()
-      } else if (!metadata.productTombstones[operation.productId]) {
-        metadata.deferredProductOps ??= {}
-        const queue = metadata.deferredProductOps[operation.productId] ?? []
-        queue.push(operation)
-        metadata.deferredProductOps[operation.productId] = queue
-      }
-      this.commit()
-      return true
-    }
-    if (operation.kind === 'product.restore') {
-      const currentRestore = metadata.productRestores[operation.productId]
-      const currentVersion = metadata.productTombstones[operation.productId]
-      if (!currentRestore || compareRetailVersions(operation.version, currentRestore) > 0) {
-        const isDeletedByNewerTombstone =
-          currentVersion && compareRetailVersions(currentVersion, operation.version) >= 0
-        if (!isDeletedByNewerTombstone) {
-          delete metadata.productTombstones[operation.productId]
-        }
-        metadata.productRestores[operation.productId] = operation.version
-        const existingVersions = metadata.productFields[operation.productId] ?? {}
-        const existingProduct = this.data.products.find((item) => item.id === operation.productId)
-        if (!this.data.stocks[operation.productId]) {
-          this.data.stocks[operation.productId] = EscrowedStock.create(
-            this.engine.replicaId,
-            operation.product.stock,
-            `${operation.productId}:restore`,
-          ).stateSnapshot()
-        } else if (Object.keys(this.data.stocks[operation.productId].initialTokens).length === 0 && operation.product.stock > 0) {
-          const state = structuredClone(this.data.stocks[operation.productId])
-          for (let index = 0; index < operation.product.stock; index += 1) {
-            state.initialTokens[`${operation.productId}:restore:initial:${index}`] = this.engine.replicaId
-          }
-          this.data.stocks[operation.productId] = state
-        }
-        const currentStock = new EscrowedStock(this.engine.replicaId, this.data.stocks[operation.productId]).value()
-        const mergedProduct: Product = { ...operation.product, stock: currentStock }
-        const mergedVersions: Record<string, RetailVersion> = {}
-        for (const field of Object.keys(operation.product)) {
-          const prevVersion = existingVersions[field]
-          if (
-            existingProduct &&
-            prevVersion &&
-            compareRetailVersions(prevVersion, operation.version) > 0 &&
-            (!currentVersion || compareRetailVersions(prevVersion, currentVersion) > 0)
-          ) {
-            ;(mergedProduct as unknown as Record<string, unknown>)[field] = (existingProduct as unknown as Record<string, unknown>)[field]
-            mergedVersions[field] = prevVersion
-          } else {
-            mergedVersions[field] = operation.version
-          }
-        }
-        metadata.productFields[operation.productId] = mergedVersions
-        if (!isDeletedByNewerTombstone) {
-          this.data.products = [
-            mergedProduct,
-            ...this.data.products.filter((product) => product.id !== operation.productId),
-          ]
-          this.data.tombstones = this.data.tombstones.filter((id) => id !== operation.productId)
-        }
-        const deferred = metadata.deferredProductOps?.[operation.productId]
-        if (deferred && deferred.length > 0) {
-          delete metadata.deferredProductOps![operation.productId]
-          const ordered = [...deferred].sort((left, right) => compareRetailVersions(left.version, right.version))
-          for (const pendingOp of ordered) {
-            metadata.applied = metadata.applied.filter((id) => id !== pendingOp.operationId)
-            this.applyVersionedOperation(pendingOp, 'remote')
-          }
-        }
-      }
-    } else if (operation.kind === 'product.delete') {
-      const currentVersion = metadata.productTombstones[operation.productId]
-      const restoreVersion = metadata.productRestores[operation.productId]
-      if ((!currentVersion || compareRetailVersions(operation.version, currentVersion) > 0) &&
-          (!restoreVersion || compareRetailVersions(operation.version, restoreVersion) > 0)) {
-        metadata.productTombstones[operation.productId] = operation.version
-        this.data.products = this.data.products.filter((product) => product.id !== operation.productId)
-        if (!this.data.tombstones.includes(operation.productId)) this.data.tombstones.push(operation.productId)
-      }
-    } else if (operation.kind === 'product.patch') {
-      const product = this.data.products.find((item) => item.id === operation.productId)
-      if (!product && !metadata.productTombstones[operation.productId]) {
-        metadata.deferredProductOps ??= {}
-        const queue = metadata.deferredProductOps[operation.productId] ?? []
-        queue.push(operation)
-        metadata.deferredProductOps[operation.productId] = queue
-      } else if (product && !metadata.productTombstones[operation.productId]) {
-        const versions = metadata.productFields[operation.productId] ?? {}
-        for (const [field, value] of Object.entries(operation.changes)) {
-          const restoreVersion = metadata.productRestores[operation.productId]
-          if ((!restoreVersion || compareRetailVersions(operation.version, restoreVersion) > 0) &&
-              (!versions[field] || compareRetailVersions(operation.version, versions[field]) > 0)) {
-            ;(product as unknown as Record<string, unknown>)[field] = value
-            versions[field] = operation.version
-          }
-        }
-        metadata.productFields[operation.productId] = versions
-      }
-    } else if (operation.kind === 'category.patch') {
-      const category = this.data.categories.find((item) => item.id === operation.categoryId)
-      const tombstone = metadata.categoryTombstones[operation.categoryId]
-      const versions = metadata.categoryFields[operation.categoryId] ?? {}
-      if (!category) {
-        for (const [field] of Object.entries(operation.changes)) {
-          if (!versions[field] || compareRetailVersions(operation.version, versions[field]) > 0) {
-            versions[field] = operation.version
-          }
-        }
-        metadata.categoryFields[operation.categoryId] = versions
-        if (typeof operation.changes.name === 'string' && (!tombstone || compareRetailVersions(operation.version, tombstone) > 0)) {
-          delete metadata.categoryTombstones[operation.categoryId]
-          this.data.categories.push({
-            id: operation.categoryId,
-            name: operation.changes.name,
-            nameAr: operation.changes.nameAr ?? '',
-            description: operation.changes.description ?? '',
-            updatedAt: operation.version.logicalTime,
-          })
-        }
-      } else {
-        for (const [field, value] of Object.entries(operation.changes)) {
-          if (!versions[field] || compareRetailVersions(operation.version, versions[field]) > 0) {
-            ;(category as unknown as Record<string, unknown>)[field] = value
-            versions[field] = operation.version
-          }
-        }
-        if (versions.name) {
-          category.updatedAt = versions.name.logicalTime
-        }
-        metadata.categoryFields[operation.categoryId] = versions
-      }
-    } else if (operation.kind === 'category.delete') {
-      const currentVersion = metadata.categoryTombstones[operation.categoryId]
-      const latestNameVersion = metadata.categoryFields[operation.categoryId]?.name
-      if (
-        (!currentVersion || compareRetailVersions(operation.version, currentVersion) > 0) &&
-        (!latestNameVersion || compareRetailVersions(operation.version, latestNameVersion) > 0)
-      ) {
-        metadata.categoryTombstones[operation.categoryId] = operation.version
-        this.data.categories = this.data.categories.filter((item) => item.id !== operation.categoryId)
-      }
-    } else {
-      const product = this.data.products.find((item) => item.id === operation.productId)
-      if (product) product.stock = Math.max(0, product.stock + operation.delta)
-    }
+    this.data.versionedLog.push(structuredClone(operation))
+    this.reprojectFromVersionedLog()
     this.commit()
     return true
+  }
+
+  private reprojectFromVersionedLog(): void {
+    const base = this.data.base ?? {
+      products: structuredClone(this.data.products),
+      categories: structuredClone(this.data.categories),
+      stocks: structuredClone(this.data.stocks),
+    }
+    const result = projectRetailState({
+      initialProducts: base.products,
+      initialCategories: base.categories,
+      initialStockStates: base.stocks,
+      operations: this.data.versionedLog ?? [],
+      stockViewReplicaId: this.engine.replicaId,
+    })
+    this.data.products = result.catalog.products
+    this.data.categories = result.catalog.categories
+    this.data.stocks = result.stockStates
+    const activeProductIds = new Set(result.catalog.products.map((product) => product.id))
+    this.data.tombstones = [
+      ...new Set([
+        ...this.data.tombstones.filter((id) => !activeProductIds.has(id)),
+        ...result.tombstonedProductIds,
+      ]),
+    ]
   }
 
   private applyRemote(change: RemoteChange): void {
