@@ -53,6 +53,7 @@ export class VersionedRetailRuntime {
       initialStockStates: this.initialStockStates,
       operations: [...this.appliedOperations.values()],
       stockViewReplicaId: this.replicaId,
+      seedTokenOwner: this.replicaId,
       stockAllocations: this.stockAllocations,
     })
     this.products = result.products

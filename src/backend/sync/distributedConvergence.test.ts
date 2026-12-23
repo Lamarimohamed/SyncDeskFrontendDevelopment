@@ -124,6 +124,18 @@ describe('3-replica end-to-end distributed convergence over HTTP + FileReplicaSt
       lowStockThreshold: prodA.lowStockThreshold,
     })
 
+    // Replica B cannot decrement tokens owned by A while offline (no overselling!).
+    // Restored verbatim from 84794f1 (removed by merge 4612cd0).
+    await expect(
+      replicaB.repo.adjustStock({
+        productId: created.id,
+        type: 'remove',
+        quantity: 1,
+        reason: 'sale',
+        notes: 'Unauthorized offline decrement on B',
+      }),
+    ).rejects.toThrow(/escrow rights/i)
+
     // Replica B edits product name and restocks +3 units (minting B-owned tokens).
     const prodB = await replicaB.repo.getProduct(created.id)
     await replicaB.repo.updateProduct(created.id, {
@@ -193,17 +205,50 @@ describe('3-replica end-to-end distributed convergence over HTTP + FileReplicaSt
     const cCroissant = cProducts.find((p) => p.id === created.id)!
     const serverCroissant = serverBody.catalog.products.find((p) => p.id === created.id)!
 
-    // Expected: name = 'Almond Croissant' (from B), price = 145 (from A)
+    // Expected: name = 'Almond Croissant' (from B), price = 145 (from A), stock = 5 - 2 + 3 = 6
+    // (stock: 6 restored verbatim from 84794f1; removed by merge 4612cd0).
     for (const view of [aCroissant, bCroissant, cCroissant, serverCroissant]) {
       expect(view).toMatchObject({
         id: created.id,
         name: 'Almond Croissant',
         price: 145,
+        stock: 6,
       })
     }
 
     // Deleted temporary category must be absent on server and all replicas
     expect(serverBody.catalog.categories.some((c) => c.id === tempCat.id)).toBe(false)
+    // Restored verbatim from 84794f1 (removed by merge 4612cd0).
+    expect(canonicalCatalog([aCroissant], [])).toBe(canonicalCatalog([bCroissant], []))
+    expect(canonicalCatalog([bCroissant], [])).toBe(canonicalCatalog([cCroissant], []))
+    expect(canonicalCatalog([cCroissant], [])).toBe(canonicalCatalog([serverCroissant], []))
+
+    // Strictly stronger than 84794f1: all 3 clients converge to identical full catalogs
+    // (including local seed), all synced entities match the server canonically, and
+    // tempCat is absent on every replica and the server.
+    const [aCategories, bCategories, cCategories] = await Promise.all([
+      replicaA.repo.getCategories(),
+      replicaB.repo.getCategories(),
+      replicaC.repo.getCategories(),
+    ])
+    expect(canonicalCatalog(aProducts, aCategories)).toBe(canonicalCatalog(bProducts, bCategories))
+    expect(canonicalCatalog(bProducts, bCategories)).toBe(canonicalCatalog(cProducts, cCategories))
+    const syncedProductIds = new Set(serverBody.catalog.products.map((p) => p.id))
+    const syncedCategoryIds = new Set(serverBody.catalog.categories.map((c) => c.id))
+    const serverCanonical = canonicalCatalog(serverBody.catalog.products, serverBody.catalog.categories)
+    for (const [prods, cats] of [
+      [aProducts, aCategories],
+      [bProducts, bCategories],
+      [cProducts, cCategories],
+    ] as const) {
+      expect(
+        canonicalCatalog(
+          prods.filter((p) => syncedProductIds.has(p.id)),
+          cats.filter((c) => syncedCategoryIds.has(c.id)),
+        ),
+      ).toBe(serverCanonical)
+      expect(cats.some((c) => c.id === tempCat.id)).toBe(false)
+    }
 
     replicaA.sync.dispose()
     replicaB.sync.dispose()
@@ -352,7 +397,9 @@ describe('3-replica end-to-end distributed convergence over HTTP + FileReplicaSt
       updatedAt: 1,
     }
 
-    // Push patch and restock+decrement BEFORE restore into server log (simulating out-of-order arrival)
+    // Push patch and decrement BEFORE restore into server log (simulating out-of-order arrival).
+    // Restored from 84794f1: the decrement consumes an INITIAL restore token, exercising
+    // initial stock-right ownership (4612cd0 had replaced it with a freshly minted restock token).
     const ops = [
       {
         schemaVersion: 2,
@@ -365,21 +412,12 @@ describe('3-replica end-to-end distributed convergence over HTTP + FileReplicaSt
       },
       {
         schemaVersion: 2,
-        operationId: 'ooo-restock',
-        replicaId: 'replica-a',
-        version: { logicalTime: 3, replicaId: 'replica-a', operationId: 'ooo-restock' },
-        kind: 'inventory.restock',
-        productId: 'p-ooo',
-        tokenIds: ['p-ooo:a:0', 'p-ooo:a:1'],
-      },
-      {
-        schemaVersion: 2,
         operationId: 'ooo-dec',
         replicaId: 'replica-a',
-        version: { logicalTime: 4, replicaId: 'replica-a', operationId: 'ooo-dec' },
+        version: { logicalTime: 3, replicaId: 'replica-a', operationId: 'ooo-dec' },
         kind: 'inventory.decrement',
         productId: 'p-ooo',
-        tokenIds: ['p-ooo:a:0'],
+        tokenIds: ['p-ooo:ooo-restore:initial:0'],
       },
       {
         schemaVersion: 2,
@@ -399,14 +437,14 @@ describe('3-replica end-to-end distributed convergence over HTTP + FileReplicaSt
     })
     expect(pushRes.status).toBe(200)
 
-    // Client replica pulls out-of-order stream and must replay deferred patch + restock + decrement after restore
+    // Client replica pulls out-of-order stream and must replay deferred patch + decrement after restore
     const replica = createClientReplica('replica-c', baseUrl)
     await flushSync(replica.sync)
     const products = await replica.repo.getProducts()
     expect(products.find((p) => p.id === 'p-ooo')).toMatchObject({
       id: 'p-ooo',
       price: 175,
-      stock: 5,
+      stock: 3,
     })
 
     // Verify /v1/sync/metrics reports real file size, log bytes, and escrow ledger stats
@@ -418,10 +456,10 @@ describe('3-replica end-to-end distributed convergence over HTTP + FileReplicaSt
       persistentStorageBytes: number | null
       escrowStats: { totalTokens: number; consumedTokens: number }
     }
-    expect(metrics.operationLogCount).toBe(4)
+    expect(metrics.operationLogCount).toBe(3)
     expect(metrics.operationLogBytes).toBeGreaterThan(0)
     expect(metrics.persistentStorageBytes).toBeGreaterThan(0)
-    expect(metrics.escrowStats.totalTokens).toBe(6)
+    expect(metrics.escrowStats.totalTokens).toBe(4)
     expect(metrics.escrowStats.consumedTokens).toBe(1)
 
     replica.sync.dispose()

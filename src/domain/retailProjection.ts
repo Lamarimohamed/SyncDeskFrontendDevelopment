@@ -34,8 +34,12 @@ export interface RetailProjectionInput {
    * ownership regardless of which replica runs the projection.
    */
   stockViewReplicaId: string
-  /** Optional explicit owner for tokens minted by product.restore (defaults to stockViewReplicaId). */
-  restoreTokenOwner?: string
+  /**
+   * Optional owner for tokens minted by sentinel `replicaId: 'seed'` restores
+   * (used by the server runtime so seeded pool stock can be allocated via
+   * POST /v1/bootstrap). Client-authored restores always belong to operation.replicaId.
+   */
+  seedTokenOwner?: string
   /** Optional token allocation overrides (e.g. from server bootstrap allocateRights). */
   stockAllocations?: Record<string, Record<string, string>>
 }
@@ -195,12 +199,18 @@ export function projectRetailState(input: RetailProjectionInput): RetailProjecti
       const existingTombstone = record?.tombstone
       if (!record || !record.restoredVersion || compareRetailVersions(version, record.restoredVersion) > 0) {
         let stock = stocks.get(operation.product.id)
-        const tokenOwner = input.restoreTokenOwner ?? stockViewReplicaId
+        // Authoritative ownership of rights minted by a restore is the replica that
+        // authored the restore (operation.replicaId). Only sentinel 'seed' restores
+        // transfer initial custody to the server's bootstrap allocation pool.
+        const tokenOwner =
+          operation.replicaId === 'seed'
+            ? (input.seedTokenOwner ?? 'seed')
+            : operation.replicaId
         if (!stock) {
           const initialState = EscrowedStock.create(
             tokenOwner,
             operation.product.stock,
-            `${operation.product.id}:restore`,
+            `${operation.product.id}:${operation.operationId}`,
           ).stateSnapshot()
           stock = new EscrowedStock(stockViewReplicaId, initialState)
           stocks.set(operation.product.id, stock)
@@ -223,7 +233,7 @@ export function projectRetailState(input: RetailProjectionInput): RetailProjecti
         ) {
           const state = stock.stateSnapshot()
           for (let index = 0; index < operation.product.stock; index += 1) {
-            state.initialTokens[`${operation.product.id}:restore:initial:${index}`] = tokenOwner
+            state.initialTokens[`${operation.product.id}:${operation.operationId}:initial:${index}`] = tokenOwner
           }
           stock = new EscrowedStock(stockViewReplicaId, state)
           stocks.set(operation.product.id, stock)
