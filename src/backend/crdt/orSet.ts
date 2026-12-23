@@ -34,6 +34,12 @@ export interface OrSetState<T extends string> {
   // serialized state, so this watermark prevents a restored replica from
   // reissuing a tag identity that other replicas still remember.
   addCounterWatermark?: number
+
+  // Highest remove-event counter per origin for which tombstones have been
+  // garbage-collected. Any incoming snapshot whose removeVector is strictly
+  // behind this frontier is a stale pre-GC snapshot and is rejected in merge()
+  // to prevent resurrecting collected elements.
+  collectedRemoveFrontier?: Record<string, number>
 }
 
 export interface OrSetStats {
@@ -103,6 +109,8 @@ export class OrSet<T extends string> {
 
   private removeVector: Record<string, number> = {}
 
+  private collectedRemoveFrontier: Record<string, number> = {}
+
   private observedRemoveVectors: Map<string, Record<string, number>> = new Map()
 
   private adds: Map<T, Map<string, Tag>> = new Map()
@@ -165,7 +173,24 @@ export class OrSet<T extends string> {
     return Array.from(this.adds.keys()).filter((value) => this.has(value))
   }
 
-  merge(other: OrSet<T>): void {
+  /**
+   * Merges another replica's state into this OR-Set.
+   *
+   * Returns `false` (and leaves local state unchanged) when `other` is a stale
+   * pre-GC snapshot whose `removeVector` is strictly behind this replica's
+   * `collectedRemoveFrontier`. Under static membership and monotonic durable
+   * replica state, every live member has already observed every collected
+   * remove event, so rejecting stale pre-GC snapshots prevents element
+   * resurrection under arbitrary message delay/reordering without losing any
+   * post-GC updates.
+   */
+  merge(other: OrSet<T>): boolean {
+    for (const [origin, counter] of Object.entries(this.collectedRemoveFrontier)) {
+      if ((other.removeVector[origin] ?? 0) < counter) {
+        return false
+      }
+    }
+
     for (const [value, tags] of other.adds) {
       const merged = this.adds.get(value) ?? new Map<string, Tag>()
 
@@ -187,12 +212,15 @@ export class OrSet<T extends string> {
     }
 
     maxMergeVectors(this.removeVector, other.removeVector)
+    maxMergeVectors(this.collectedRemoveFrontier, other.collectedRemoveFrontier)
 
     const observed = this.observedRemoveVectors.get(other.replicaId) ?? {}
 
     maxMergeVectors(observed, other.removeVector)
 
     this.observedRemoveVectors.set(other.replicaId, observed)
+
+    return true
   }
 
   // Causal-stability garbage collection. A tombstone entry may be discarded,
@@ -200,14 +228,21 @@ export class OrSet<T extends string> {
   // known to have reached every replica in the membership. Knowledge is
   // evidence-based: the collecting replica must have directly merged a state
   // from every other member in which that member's knowledge vector covered
-  // the event. Because a remove event and the vector advance it produces
-  // travel in the same snapshot, and both removes and vectors only grow, a
-  // source whose vector covered the event also carried the tombstone (or has
-  // already collected it), so no replica can later deliver the covered add tag
-  // without its tombstone.
-  // Assumes static membership: every replica that may ever deliver state must
-  // appear in `membership`, including permanently offline ones, whose missing
-  // observation keeps collection blocked.
+  // the event. Upon collection, `collectedRemoveFrontier` advances to record
+  // the collected remove event so any delayed pre-GC snapshot from the network
+  // whose `removeVector` lags behind the frontier is rejected in `merge()`.
+  //
+  // Membership and delivery assumptions:
+  // 1. Static membership: every replica that may produce or deliver state must
+  //    appear in `membership`, including offline replicas (whose missing
+  //    observation keeps collection blocked). A new replica joining later must
+  //    bootstrap from a current member before merging.
+  // 2. Monotonic durable replica state: replicas persist their `removeVector`
+  //    and `collectedRemoveFrontier` across restarts and never roll back.
+  // 3. Delivery model: arbitrary asynchronous network (messages may be
+  //    delayed, reordered, duplicated, or dropped); FIFO/causal transport is
+  //    NOT required because `collectedRemoveFrontier` guards against delayed
+  //    pre-GC snapshots.
   garbageCollect(membership: readonly string[]): GarbageCollectionResult {
     if (!membership.length || !membership.includes(this.replicaId))
       throw new Error(
@@ -236,6 +271,10 @@ export class OrSet<T extends string> {
 
         if (removedBy && stable(removedBy)) {
           tombstonesCollected += 1
+          this.collectedRemoveFrontier[removedBy.replicaId] = Math.max(
+            this.collectedRemoveFrontier[removedBy.replicaId] ?? 0,
+            removedBy.counter,
+          )
 
           if (this.adds.get(value)?.delete(key)) tagsCollected += 1
         } else {
@@ -280,6 +319,8 @@ export class OrSet<T extends string> {
 
     this.removeVector = restored.removeVector
 
+    this.collectedRemoveFrontier = restored.collectedRemoveFrontier
+
     this.observedRemoveVectors = restored.observedRemoveVectors
 
     this.nextCounter = restored.nextCounter
@@ -315,6 +356,7 @@ export class OrSet<T extends string> {
         ),
       ),
       addCounterWatermark: this.nextCounter,
+      collectedRemoveFrontier: { ...this.collectedRemoveFrontier },
     }
   }
 
@@ -410,6 +452,23 @@ export class OrSet<T extends string> {
           throw new Error("Invalid OR-Set remove vector entry")
 
         set.removeVector[origin] = counter
+      }
+    }
+
+    if (state.collectedRemoveFrontier !== undefined) {
+      if (
+        typeof state.collectedRemoveFrontier !== "object" ||
+        state.collectedRemoveFrontier === null
+      )
+        throw new Error("Invalid OR-Set collected remove frontier")
+
+      for (const [origin, counter] of Object.entries(
+        state.collectedRemoveFrontier,
+      )) {
+        if (!origin || !Number.isSafeInteger(counter) || counter < 0)
+          throw new Error("Invalid OR-Set collected remove frontier entry")
+
+        set.collectedRemoveFrontier[origin] = counter
       }
     }
 

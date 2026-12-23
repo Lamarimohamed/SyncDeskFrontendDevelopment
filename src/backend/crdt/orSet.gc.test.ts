@@ -419,4 +419,137 @@ describe("or-set causal-stability garbage collection", () => {
 
     expect(replacement.values()).toEqual([])
   })
+
+  it("F8a (A9): rejects a delayed pre-GC snapshot instead of resurrecting a collected element (including after restart and frontier propagation)", () => {
+    const a = new OrSet<Value>("a")
+    const b = new OrSet<Value>("b")
+    const c = new OrSet<Value>("c")
+
+    a.add("x")
+    b.merge(a)
+    // Capture a pre-GC snapshot from b that is delayed in the network
+    const delayedPreGcSnapshot = OrSet.fromJSON<Value>("b", b.toJSON())
+
+    c.merge(a)
+    a.remove("x")
+
+    // Full exchange makes remove("x") causally stable
+    b.merge(a)
+    c.merge(a)
+    a.merge(b)
+    a.merge(c)
+    b.merge(c)
+    c.merge(b)
+
+    expect(a.garbageCollect(["a", "b", "c"])).toEqual({
+      tombstonesCollected: 1,
+      tagsCollected: 1,
+    })
+    expect(a.has("x")).toBe(false)
+
+    // Delayed pre-GC snapshot arrives AFTER GC: must be rejected and never resurrect "x"
+    expect(a.merge(delayedPreGcSnapshot)).toBe(false)
+    expect(a.has("x")).toBe(false)
+    expect(a.values()).toEqual([])
+
+    // Frontier survives serialization/restart
+    const restartedA = OrSet.fromJSON<Value>("a", a.toJSON())
+    expect(restartedA.merge(delayedPreGcSnapshot)).toBe(false)
+    expect(restartedA.has("x")).toBe(false)
+
+    // Frontier propagates via merge to b, so b also rejects the delayed snapshot
+    b.merge(a)
+    expect(b.merge(delayedPreGcSnapshot)).toBe(false)
+    expect(b.has("x")).toBe(false)
+  })
+
+  it("F8b: property test over 1000 seeds proves zero resurrection under delayed pre-GC snapshots, concurrent ops, GC, and replica rejoin", () => {
+    const membership = ["a", "b", "c"] as const
+    const elements: Value[] = ["x", "y"]
+
+    for (let seed = 1; seed <= 1000; seed += 1) {
+      let state = seed >>> 0
+      const next = (): number => {
+        state = (1664525 * state + 1013904223) >>> 0
+        return state / 0x100000000
+      }
+
+      const replicas = membership.map((id) => new OrSet<Value>(id))
+      // Ground-truth uncollected reference replicas (no GC ever runs)
+      const reference = membership.map((id) => new OrSet<Value>(id))
+      const delayedSnapshots: Array<{ gc: OrSet<Value>; ref: OrSet<Value> }> = []
+      let partitionedIdx = -1
+
+      for (let step = 0; step < 30; step += 1) {
+        const rIdx = Math.floor(next() * replicas.length)
+        const el = elements[Math.floor(next() * elements.length)]
+        const action = next()
+
+        if (action < 0.25) {
+          replicas[rIdx].add(el)
+          reference[rIdx].add(el)
+        } else if (action < 0.45) {
+          replicas[rIdx].remove(el)
+          reference[rIdx].remove(el)
+        } else if (action < 0.55) {
+          // Capture a snapshot that will be delayed in flight
+          delayedSnapshots.push({
+            gc: OrSet.fromJSON<Value>(membership[rIdx], replicas[rIdx].toJSON()),
+            ref: OrSet.fromJSON<Value>(membership[rIdx], reference[rIdx].toJSON()),
+          })
+        } else if (action < 0.65) {
+          // Toggle partition/rejoin for one replica
+          partitionedIdx = partitionedIdx === -1 ? rIdx : -1
+        } else if (action < 0.85) {
+          // Pairwise merge between non-partitioned replicas
+          const otherIdx = (rIdx + 1 + Math.floor(next() * (replicas.length - 1))) % replicas.length
+          if (rIdx !== partitionedIdx && otherIdx !== partitionedIdx) {
+            replicas[rIdx].merge(replicas[otherIdx])
+            reference[rIdx].merge(reference[otherIdx])
+          }
+        } else if (action < 0.93) {
+          // Run causal-stability GC
+          replicas[rIdx].garbageCollect(membership)
+        } else if (delayedSnapshots.length > 0) {
+          // Deliver a delayed (potentially pre-GC) snapshot
+          const snap = delayedSnapshots[Math.floor(next() * delayedSnapshots.length)]
+          replicas[rIdx].merge(snap.gc)
+          reference[rIdx].merge(snap.ref)
+        }
+      }
+
+      // Partition heals and all replicas exchange state fully
+      for (let round = 0; round < 2; round += 1) {
+        for (let i = 0; i < replicas.length; i += 1) {
+          for (let j = 0; j < replicas.length; j += 1) {
+            if (i !== j) {
+              replicas[i].merge(replicas[j])
+              reference[i].merge(reference[j])
+            }
+          }
+        }
+      }
+
+      // Run GC on all replicas, then replay ALL delayed pre-GC snapshots against every replica
+      for (const replica of replicas) replica.garbageCollect(membership)
+      for (const snap of delayedSnapshots) {
+        for (let i = 0; i < replicas.length; i += 1) {
+          replicas[i].merge(snap.gc)
+          reference[i].merge(snap.ref)
+        }
+      }
+
+      // Final exchange and verification against uncollected ground truth
+      for (let i = 0; i < replicas.length; i += 1) {
+        for (let j = 0; j < replicas.length; j += 1) {
+          if (i !== j) replicas[i].merge(replicas[j])
+        }
+      }
+
+      const expected = reference[0].values().sort()
+      for (const replica of replicas) {
+        expect(replica.values().sort()).toEqual(expected)
+      }
+    }
+  })
 })
