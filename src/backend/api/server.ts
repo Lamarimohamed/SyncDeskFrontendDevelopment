@@ -253,13 +253,26 @@ export const createBackendServer = (
   const persistRecovery = (state: VersionedRecoveryState): void => {
     store.save(recoveryRecordId, state)
   }
+  const quarantinedEntries: Array<{ position: number; operationId: string; reason: string }> = []
   const logEntries = log.all()
   const previousRecovery = store.load(recoveryRecordId)?.state
   if (previousRecovery !== undefined && !isVersionedRecoveryState(previousRecovery))
     throw new Error(`Invalid versioned recovery state for replica ${replicaId}`)
   if (logEntries.length > 0 || (previousRecovery as VersionedRecoveryState | undefined)?.status === "recovering") {
     persistRecovery({ schemaVersion: 1, status: "recovering", logPosition: logEntries.at(-1)?.position ?? 0 })
-    for (const entry of logEntries) versionedRuntime.apply(entry.operation)
+    for (const entry of logEntries) {
+      try {
+        const validated = validateVersionedRetailOperation(entry.operation)
+        versionedRuntime.apply(validated)
+      } catch (error: unknown) {
+        const opRecord = entry.operation as { operationId?: unknown } | undefined
+        quarantinedEntries.push({
+          position: entry.position,
+          operationId: typeof opRecord?.operationId === "string" ? opRecord.operationId : `pos-${entry.position}`,
+          reason: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
     persistBootstrap()
     persistRecovery({ schemaVersion: 1, status: "complete", logPosition: logEntries.at(-1)?.position ?? 0 })
   }
@@ -472,15 +485,39 @@ export const createBackendServer = (
           ledgerBytes: Buffer.byteLength(JSON.stringify(snap.stocks)),
         },
         persistentStorageBytes,
+        quarantinedCount: quarantinedEntries.length,
+        quarantinedEntries: structuredClone(quarantinedEntries),
       })
       return
     }
 
-    const applyVersionedBatch = (rawOperations: unknown[]) =>
-      rawOperations.map((value) => {
+    const applyVersionedBatch = (rawOperations: unknown[]) => {
+      // Phase A: Validate entire batch (schema, log/intra-batch conflicts, and domain/CRDT semantics)
+      // on a cloned candidate runtime before mutating the durable log or live projection (F2/F3).
+      const validatedOps: VersionedRetailOperation[] = []
+      const seenInBatch = new Map<string, string>()
+      const candidateRuntime = versionedRuntime.clone()
+      for (const value of rawOperations) {
         const operation = validateVersionedRetailOperation(value)
+        const serialized = JSON.stringify(operation)
+        const prevInBatch = seenInBatch.get(operation.operationId)
+        if (prevInBatch !== undefined && prevInBatch !== serialized) {
+          throw new HttpError(409, "conflicting_operation", `Conflicting payload for operation ${operation.operationId}`)
+        }
+        seenInBatch.set(operation.operationId, serialized)
+        try {
+          log.checkConflict(operation)
+        } catch (error: unknown) {
+          throw new HttpError(409, "conflicting_operation", error instanceof Error ? error.message : "Conflicting operation")
+        }
+        candidateRuntime.validate(operation)
+        candidateRuntime.apply(operation)
+        validatedOps.push(operation)
+      }
+
+      // Phase B: Commit validated batch durably.
+      return validatedOps.map((operation) => {
         options.versionedOperationStage?.("beforeAppend", operation)
-        versionedRuntime.validate(operation)
         let result: { status: "accepted" | "duplicate"; position: number }
         try {
           result = log.append(operation)
@@ -514,6 +551,7 @@ export const createBackendServer = (
         }
         return { operationId: operation.operationId, ...result, stockOutcome: versionedRuntime.stockOutcome(operation.operationId) }
       })
+    }
 
     if (method === "POST" && path === "/v1/sync/operations") {
       requestChain = requestChain.then(async () => {

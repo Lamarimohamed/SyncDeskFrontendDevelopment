@@ -387,6 +387,32 @@ export class VersionedRetailRuntime {
     if (product && !product.tombstone) product.fields = { ...product.fields, stock: value }
   }
 
+  clone(): VersionedRetailRuntime {
+    const copy = new VersionedRetailRuntime(
+      { products: this.initialProducts, categories: this.initialCategories },
+      this.replicaId,
+      this.initialStockStates,
+    )
+    const ordered = [...this.appliedOperations.values()].sort((left, right) =>
+      compareRetailVersions(left.version, right.version),
+    )
+    for (const op of ordered) copy.apply(op)
+    for (const [productId, stock] of this.stocks.entries()) {
+      const alloc = stock.stateSnapshot().allocations
+      if (alloc && Object.keys(alloc).length > 0) {
+        const target = copy.stocks.get(productId)
+        if (target) {
+          const state = target.stateSnapshot()
+          state.allocations = structuredClone(alloc)
+          const updated = new EscrowedStock(this.replicaId, state)
+          copy.stocks.set(productId, updated)
+          copy.setStockValue(productId, updated.value())
+        }
+      }
+    }
+    return copy
+  }
+
   snapshot(): VersionedRetailRuntimeSnapshot {
     return structuredClone({
       products: [...this.products.entries()].sort(([left], [right]) => left.localeCompare(right)),

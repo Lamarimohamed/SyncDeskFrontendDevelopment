@@ -183,7 +183,7 @@ describe('BackendApiClient', () => {
     }
   })
 
-  it('retries partially accepted batches without duplicate effects', async () => {
+  it('rejects invalid batches atomically and retries valid batches without duplicate effects', async () => {
     const backend = await startBackendServer({ port: 0 })
     const client = new BackendApiClient(`http://127.0.0.1:${backend.port}`)
     const first = versionedPatch(1)
@@ -191,8 +191,11 @@ describe('BackendApiClient', () => {
     const invalid = { ...versionedPatch(3), version: { ...versionedPatch(3).version, operationId: 'mismatch' } } as VersionedRetailOperation
 
     await expect(client.pushVersionedOperations([first, second, invalid])).rejects.toBeInstanceOf(BackendApiError)
-    const page = await client.pullVersionedOperations(0, 100)
-    expect(page.operations.map((entry) => entry.operation.operationId)).toEqual([first.operationId, second.operationId])
+    const pageAfterInvalid = await client.pullVersionedOperations(0, 100)
+    expect(pageAfterInvalid.operations).toHaveLength(0)
+
+    const accepted = await client.pushVersionedOperations([first, second])
+    expect(accepted.map((result) => result.status)).toEqual(['accepted', 'accepted'])
 
     const retry = await client.pushVersionedOperations([first, second])
     expect(retry.map((result) => result.status)).toEqual(['duplicate', 'duplicate'])

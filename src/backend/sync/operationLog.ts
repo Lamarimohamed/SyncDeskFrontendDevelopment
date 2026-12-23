@@ -30,6 +30,16 @@ export class DurableOperationLog {
     return new DurableOperationLog(store, store.load() ?? { operations: [] })
   }
 
+  checkConflict(operation: VersionedRetailOperation): void {
+    const existing = this.operationPositions.get(operation.operationId)
+    if (existing !== undefined) {
+      const entry = this.operations.find((candidate) => candidate.position === existing)
+      if (entry && JSON.stringify(entry.operation) !== JSON.stringify(operation)) {
+        throw new Error(`Conflicting payload for operation ${operation.operationId}`)
+      }
+    }
+  }
+
   append(operation: VersionedRetailOperation): { status: "accepted" | "duplicate"; position: number } {
     const existing = this.operationPositions.get(operation.operationId)
     if (existing !== undefined) {
