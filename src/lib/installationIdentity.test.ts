@@ -86,4 +86,33 @@ describe('persistent browser installation identity', () => {
     second.goOffline()
     expect(second.replicaId).toBe(first.replicaId)
   })
+
+  it('replaces legacy hardcoded replica-a7f2 with a unique identity so separate installations never collide', () => {
+    const storageA = createMemoryStorage()
+    const storageB = createMemoryStorage()
+    const legacySyncRecord = JSON.stringify({
+      replicaId: 'replica-a7f2',
+      connectivity: 'online',
+      pending: [],
+      activity: [],
+      conflicts: [],
+      remote: [],
+      lastSyncAt: null,
+      counters: { bytesSent: 0, bytesReceived: 0, mergeCount: 0, conflictCount: 0, lastMergeAt: null },
+      cursor: 0,
+      logicalTime: 0,
+      appliedOperationIds: [],
+    })
+    storageA.setItem('syncdesk.sync.v1', legacySyncRecord)
+    storageB.setItem('syncdesk.sync.v1', legacySyncRecord)
+
+    const engineA = new SyncEngine({ storage: storageA, isAutoSyncEnabled: () => false })
+    const engineB = new SyncEngine({ storage: storageB, isAutoSyncEnabled: () => false })
+
+    expect(engineA.replicaId).not.toBe('replica-a7f2')
+    expect(engineB.replicaId).not.toBe('replica-a7f2')
+    expect(engineA.replicaId).not.toBe(engineB.replicaId)
+    engineA.dispose()
+    engineB.dispose()
+  })
 })

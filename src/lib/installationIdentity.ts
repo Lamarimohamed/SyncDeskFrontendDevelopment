@@ -64,9 +64,12 @@ export const loadOrCreateInstallationIdentity = (
     return parsed
   }
 
+  const LEGACY_SHARED_DEFAULT = 'replica-a7f2'
+  const usableLegacyId =
+    legacyReplicaId && legacyReplicaId !== LEGACY_SHARED_DEFAULT ? legacyReplicaId : undefined
   const identity = {
     deviceId: `device-${randomUUID()}`,
-    replicaId: legacyReplicaId || `replica-${randomUUID()}`,
+    replicaId: usableLegacyId || `replica-${randomUUID()}`,
   }
   if (!identity.deviceId || !identity.replicaId || identity.deviceId === identity.replicaId)
     throw new InstallationIdentityError('A secure browser installation identity could not be generated.')
