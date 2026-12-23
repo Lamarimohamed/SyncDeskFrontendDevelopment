@@ -32,7 +32,13 @@ export class DurableOperationLog {
 
   append(operation: VersionedRetailOperation): { status: "accepted" | "duplicate"; position: number } {
     const existing = this.operationPositions.get(operation.operationId)
-    if (existing !== undefined) return { status: "duplicate", position: existing }
+    if (existing !== undefined) {
+      const entry = this.operations.find((candidate) => candidate.position === existing)
+      if (entry && JSON.stringify(entry.operation) !== JSON.stringify(operation)) {
+        throw new Error(`Conflicting payload for operation ${operation.operationId}`)
+      }
+      return { status: "duplicate", position: existing }
+    }
     const position = (this.operations.at(-1)?.position ?? 0) + 1
     const nextOperations = [...this.operations, { position, operation }]
     this.store.save({ operations: structuredClone(nextOperations) })
@@ -49,6 +55,10 @@ export class DurableOperationLog {
       nextCursor,
       hasMore: this.operations.some((entry) => entry.position > nextCursor),
     }
+  }
+
+  lastPosition(): number {
+    return this.operations.at(-1)?.position ?? 0
   }
 
   all(): LoggedOperation[] {

@@ -35,6 +35,9 @@ export class PnCounter {
   }
 
   increment(delta = 1): number {
+    if (!Number.isSafeInteger(delta) || delta < 0)
+      throw new Error("PN-counter delta must be a non-negative safe integer")
+
     const current = this.state[this.replicaId] ?? { increment: 0, decrement: 0 }
 
     current.increment += delta
@@ -45,6 +48,9 @@ export class PnCounter {
   }
 
   decrement(delta = 1): number {
+    if (!Number.isSafeInteger(delta) || delta < 0)
+      throw new Error("PN-counter delta must be a non-negative safe integer")
+
     const current = this.state[this.replicaId] ?? { increment: 0, decrement: 0 }
 
     current.decrement += delta

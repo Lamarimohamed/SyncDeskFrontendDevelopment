@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="340" viewBox="0 0 760 340" style="font-family: system-ui, -apple-system, sans-serif; background: #ffffff;">
+  <text x="380" y="24" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">V2 CRDT Convergence Time by Condition (Median with Min–Max Range)</text>
+  <line x1="68" y1="44" x2="68" y2="268" stroke="#94a3b8" stroke-width="1" />
+  <line x1="68" y1="268" x2="728" y2="268" stroke="#94a3b8" stroke-width="1" />
+  <text x="16" y="156" text-anchor="middle" font-size="11" fill="#334155" transform="rotate(-90 16 156)">Convergence Time (ms)</text>
+  
+    <rect x="105.5" y="206.0" width="90" height="62.0" fill="#2563eb" rx="4" />
+    <line x1="150.5" y1="192.8" x2="150.5" y2="213.1" stroke="#0f172a" stroke-width="2" />
+    <line x1="142.5" y1="192.8" x2="158.5" y2="192.8" stroke="#0f172a" stroke-width="2" />
+    <line x1="142.5" y1="213.1" x2="158.5" y2="213.1" stroke="#0f172a" stroke-width="2" />
+    <text x="150.5" y="198.0" text-anchor="middle" font-size="11" fill="#0f172a">1071.69 ms</text>
+    <text x="150.5" y="306" text-anchor="middle" font-size="11" fill="#334155">c1-baseline-online</text>
+    <text x="150.5" y="322" text-anchor="middle" font-size="10" fill="#64748b">n=10 (100% conv)</text>
+    <rect x="270.5" y="208.5" width="90" height="59.5" fill="#2563eb" rx="4" />
+    <line x1="315.5" y1="191.4" x2="315.5" y2="221.3" stroke="#0f172a" stroke-width="2" />
+    <line x1="307.5" y1="191.4" x2="323.5" y2="191.4" stroke="#0f172a" stroke-width="2" />
+    <line x1="307.5" y1="221.3" x2="323.5" y2="221.3" stroke="#0f172a" stroke-width="2" />
+    <text x="315.5" y="200.5" text-anchor="middle" font-size="11" fill="#0f172a">1027.57 ms</text>
+    <text x="315.5" y="306" text-anchor="middle" font-size="11" fill="#334155">c2-out-of-order-duplicate</text>
+    <text x="315.5" y="322" text-anchor="middle" font-size="10" fill="#64748b">n=10 (100% conv)</text>
+    <rect x="435.5" y="138.4" width="90" height="129.6" fill="#2563eb" rx="4" />
+    <line x1="480.5" y1="82.8" x2="480.5" y2="202.4" stroke="#0f172a" stroke-width="2" />
+    <line x1="472.5" y1="82.8" x2="488.5" y2="82.8" stroke="#0f172a" stroke-width="2" />
+    <line x1="472.5" y1="202.4" x2="488.5" y2="202.4" stroke="#0f172a" stroke-width="2" />
+    <text x="480.5" y="130.4" text-anchor="middle" font-size="11" fill="#0f172a">2239.03 ms</text>
+    <text x="480.5" y="306" text-anchor="middle" font-size="11" fill="#334155">c3-intermittent-latency-loss</text>
+    <text x="480.5" y="322" text-anchor="middle" font-size="10" fill="#64748b">n=10 (100% conv)</text>
+    <rect x="600.5" y="66.4" width="90" height="201.6" fill="#2563eb" rx="4" />
+    <line x1="645.5" y1="44.0" x2="645.5" y2="105.1" stroke="#0f172a" stroke-width="2" />
+    <line x1="637.5" y1="44.0" x2="653.5" y2="44.0" stroke="#0f172a" stroke-width="2" />
+    <line x1="637.5" y1="105.1" x2="653.5" y2="105.1" stroke="#0f172a" stroke-width="2" />
+    <text x="645.5" y="58.4" text-anchor="middle" font-size="11" fill="#0f172a">3481.92 ms</text>
+    <text x="645.5" y="306" text-anchor="middle" font-size="11" fill="#334155">c4-partition-restart-recovery</text>
+    <text x="645.5" y="322" text-anchor="middle" font-size="10" fill="#64748b">n=10 (100% conv)</text>
+</svg>

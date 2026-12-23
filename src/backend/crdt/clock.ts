@@ -61,7 +61,13 @@ export class HybridLogicalClock {
 
     if (a.nodeId === b.nodeId) return 0
 
-    return a.nodeId.localeCompare(b.nodeId)
+    const left = new TextEncoder().encode(a.nodeId)
+    const right = new TextEncoder().encode(b.nodeId)
+    const length = Math.min(left.length, right.length)
+    for (let index = 0; index < length; index += 1) {
+      if (left[index] !== right[index]) return left[index] < right[index] ? -1 : 1
+    }
+    return left.length < right.length ? -1 : 1
   }
 
   tick(nowMs = Date.now()): HlcTimestamp {

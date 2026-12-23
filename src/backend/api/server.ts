@@ -259,15 +259,21 @@ export const createBackendServer = (
       const versionedCatalog = versionedRuntime.catalog()
       const versionedProductIds = new Set(versionedCatalog.products.map((product) => product.id))
       const versionedCategoryIds = new Set(versionedCatalog.categories.map((category) => category.id))
+      const tombstonedProductIds = versionedRuntime.tombstonedProductIds()
+      const tombstonedCategoryIds = versionedRuntime.tombstonedCategoryIds()
       const legacyCatalog = retailRuntime.getCatalog()
       json(response, 200, {
         catalog: {
           products: [
-            ...legacyCatalog.products.filter((product) => !versionedProductIds.has(product.id)),
+            ...legacyCatalog.products.filter(
+              (product) => !versionedProductIds.has(product.id) && !tombstonedProductIds.has(product.id),
+            ),
             ...versionedCatalog.products,
           ],
           categories: [
-            ...legacyCatalog.categories.filter((category) => !versionedCategoryIds.has(category.id)),
+            ...legacyCatalog.categories.filter(
+              (category) => !versionedCategoryIds.has(category.id) && !tombstonedCategoryIds.has(category.id),
+            ),
             ...versionedCatalog.categories,
           ],
         },
@@ -302,31 +308,92 @@ export const createBackendServer = (
       return
     }
 
+    if (method === "GET" && path === "/v1/sync/metrics") {
+      const snap = versionedRuntime.snapshot()
+      const catalog = versionedRuntime.catalog()
+      const escrowProducts = snap.stocks.length
+      let totalTokens = 0
+      let consumedTokens = 0
+      let totalStockOperations = 0
+      for (const [, stockState] of snap.stocks) {
+        totalStockOperations += stockState.operations.length
+        const initialCount = Object.keys(stockState.initialTokens).length
+        let restockedCount = 0
+        for (const op of stockState.operations) {
+          if (op.kind === "inventory.restock") restockedCount += op.tokenIds.length
+          if (op.kind === "inventory.decrement") consumedTokens += op.tokenIds.length
+        }
+        totalTokens += initialCount + restockedCount
+      }
+      const persistentStorageBytes =
+        store instanceof FileReplicaStore ? store.fileSizeBytes() : null
+      json(response, 200, {
+        replicaId,
+        logPosition: log.lastPosition(),
+        operationLogCount: log.all().length,
+        operationLogBytes: log.size(),
+        catalogBytes: Buffer.byteLength(JSON.stringify(catalog)),
+        projectionStateBytes: Buffer.byteLength(JSON.stringify(snap)),
+        tombstoneCount:
+          versionedRuntime.tombstonedProductIds().size +
+          versionedRuntime.tombstonedCategoryIds().size,
+        escrowStats: {
+          productCount: escrowProducts,
+          totalTokens,
+          consumedTokens,
+          totalStockOperations,
+          ledgerBytes: Buffer.byteLength(JSON.stringify(snap.stocks)),
+        },
+        persistentStorageBytes,
+      })
+      return
+    }
+
+    const applyVersionedBatch = (rawOperations: unknown[]) =>
+      rawOperations.map((value) => {
+        const operation = validateVersionedRetailOperation(value)
+        options.versionedOperationStage?.("beforeAppend", operation)
+        let result: { status: "accepted" | "duplicate"; position: number }
+        try {
+          result = log.append(operation)
+        } catch (error: unknown) {
+          if (error instanceof Error && error.message.startsWith("Conflicting payload")) {
+            throw new HttpError(409, "conflicting_operation", error.message)
+          }
+          throw new PersistenceError()
+        }
+        if (result.status === "accepted") {
+          options.versionedOperationStage?.("afterAppend", operation)
+          try {
+            persistRecovery({ schemaVersion: 1, status: "recovering", logPosition: result.position })
+          } catch {
+            throw new PersistenceError()
+          }
+          versionedRuntime.apply(operation)
+          options.versionedOperationStage?.("afterApply", operation)
+          options.versionedOperationStage?.("beforeCheckpoint", operation)
+          try {
+            persistRecovery({ schemaVersion: 1, status: "complete", logPosition: result.position })
+          } catch {
+            throw new PersistenceError()
+          }
+          options.versionedOperationStage?.("afterCheckpoint", operation)
+        }
+        return { operationId: operation.operationId, ...result }
+      })
+
     if (method === "POST" && path === "/v1/sync/operations") {
       requestChain = requestChain.then(async () => {
         const body = await readJson(request, bodyLimit)
         if (!isRecord(body) || !Array.isArray(body.operations) || body.operations.length === 0 || body.operations.length > 100) {
           throw new HttpError(400, "invalid_operations", "Operations must contain 1..100 entries")
         }
-        const results = body.operations.map((value) => {
-          const operation = validateVersionedRetailOperation(value)
-          options.versionedOperationStage?.("beforeAppend", operation)
-          const result = log.append(operation)
-          if (result.status === "accepted") {
-            options.versionedOperationStage?.("afterAppend", operation)
-            persistRecovery({ schemaVersion: 1, status: "recovering", logPosition: result.position })
-            versionedRuntime.apply(operation)
-            options.versionedOperationStage?.("afterApply", operation)
-            options.versionedOperationStage?.("beforeCheckpoint", operation)
-            persistRecovery({ schemaVersion: 1, status: "complete", logPosition: result.position })
-            options.versionedOperationStage?.("afterCheckpoint", operation)
-          }
-          return { operationId: operation.operationId, ...result }
-        })
+        const results = applyVersionedBatch(body.operations)
         json(response, 200, { results, accepted: results.filter((result) => result.status === "accepted").length, persisted: true })
       }).catch((error: unknown) => {
         if (error instanceof HttpError) errorResponse(response, error.status, error.code, error.message)
-        else errorResponse(response, 400, "invalid_operation", error instanceof Error ? error.message : "The operation is invalid")
+        else if (error instanceof PersistenceError) errorResponse(response, 503, PERSISTENCE_FAILURE_RESPONSE.code, PERSISTENCE_FAILURE_RESPONSE.message)
+        else errorResponse(response, 400, "invalid_operation", "The operation is invalid")
       })
       return
     }
@@ -339,26 +406,12 @@ export const createBackendServer = (
             throw new HttpError(400, "invalid_retail_operations", "Retail operations must be a non-empty array")
           }
           if (body.operations.every((operation) => isRecord(operation) && operation.schemaVersion === 2)) {
-            const results = body.operations.map((value) => {
-              const operation = validateVersionedRetailOperation(value)
-              options.versionedOperationStage?.("beforeAppend", operation)
-              const result = log.append(operation)
-              if (result.status === "accepted") {
-                options.versionedOperationStage?.("afterAppend", operation)
-                persistRecovery({ schemaVersion: 1, status: "recovering", logPosition: result.position })
-                versionedRuntime.apply(operation)
-                options.versionedOperationStage?.("afterApply", operation)
-                options.versionedOperationStage?.("beforeCheckpoint", operation)
-                persistRecovery({ schemaVersion: 1, status: "complete", logPosition: result.position })
-                options.versionedOperationStage?.("afterCheckpoint", operation)
-              }
-              return { operationId: operation.operationId, ...result }
-            })
+            const results = applyVersionedBatch(body.operations)
             json(response, 200, {
               results,
               catalog: versionedRuntime.catalog(),
               persistedAt: Date.now(),
-              sync: { cursor: log.after(0, 500).nextCursor, logSizeBytes: log.size() },
+              sync: { cursor: log.lastPosition(), logSizeBytes: log.size() },
             })
             return
           }

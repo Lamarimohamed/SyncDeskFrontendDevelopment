@@ -253,6 +253,8 @@ export const validateVersionedRetailOperation = (
     return invalidOperation('operation envelope is invalid')
 
   if (operation.kind === 'product.patch') {
+    if (!hasOnlyKeys(operation, ['schemaVersion', 'operationId', 'replicaId', 'version', 'kind', 'productId', 'changes']))
+      return invalidOperation('product.patch contains unknown fields')
     if (!isIdentifier(operation.productId))
       return invalidOperation('productId is invalid')
     const productId = operation.productId
@@ -297,6 +299,8 @@ export const validateVersionedRetailOperation = (
   }
 
   if (operation.kind === 'category.patch') {
+    if (!hasOnlyKeys(operation, ['schemaVersion', 'operationId', 'replicaId', 'version', 'kind', 'categoryId', 'changes']))
+      return invalidOperation('category.patch contains unknown fields')
     if (!isIdentifier(operation.categoryId))
       return invalidOperation('categoryId is invalid')
     const categoryId = operation.categoryId
@@ -309,13 +313,13 @@ export const validateVersionedRetailOperation = (
       categoryId,
       changes: validateCategoryPatch(operation.changes),
     }
+  }
 
-    if (operation.kind === 'category.delete') {
-      if (!isIdentifier(operation.categoryId)) return invalidOperation('categoryId is invalid')
-      if (!hasOnlyKeys(operation, ['schemaVersion', 'operationId', 'replicaId', 'version', 'kind', 'categoryId']))
-        invalidOperation('category.delete contains unknown fields')
-      return operation as unknown as VersionedRetailOperation
-    }
+  if (operation.kind === 'category.delete') {
+    if (!isIdentifier(operation.categoryId)) return invalidOperation('categoryId is invalid')
+    if (!hasOnlyKeys(operation, ['schemaVersion', 'operationId', 'replicaId', 'version', 'kind', 'categoryId']))
+      invalidOperation('category.delete contains unknown fields')
+    return operation as unknown as VersionedRetailOperation
   }
 
   if (operation.kind === 'inventory.adjust') {
@@ -348,7 +352,13 @@ export const validateVersionedRetailOperation = (
   ) {
     if (!hasOnlyKeys(operation, ['schemaVersion', 'operationId', 'replicaId', 'version', 'kind', 'productId', 'tokenIds']))
       return invalidOperation(`${operation.kind} contains unknown fields`)
-    if (!isIdentifier(operation.productId) || !Array.isArray(operation.tokenIds) || operation.tokenIds.length === 0 || !operation.tokenIds.every(isIdentifier))
+    if (
+      !isIdentifier(operation.productId) ||
+      !Array.isArray(operation.tokenIds) ||
+      operation.tokenIds.length === 0 ||
+      !operation.tokenIds.every(isIdentifier) ||
+      new Set(operation.tokenIds).size !== operation.tokenIds.length
+    )
       return invalidOperation(`${operation.kind} tokenIds are invalid`)
     return operation as unknown as VersionedRetailOperation
   }
@@ -364,10 +374,12 @@ export const validateVersionedRetailOperation = (
       !isIdentifier(operation.productId) ||
       !isIdentifier(operation.fromReplicaId) ||
       !isIdentifier(operation.toReplicaId) ||
+      operation.fromReplicaId !== replicaId ||
       operation.fromReplicaId === operation.toReplicaId ||
       !Array.isArray(operation.tokenIds) ||
       operation.tokenIds.length === 0 ||
-      !operation.tokenIds.every(isIdentifier)
+      !operation.tokenIds.every(isIdentifier) ||
+      new Set(operation.tokenIds).size !== operation.tokenIds.length
     )
       return invalidOperation('inventory.transfer payload is invalid')
     return operation as unknown as VersionedRetailOperation

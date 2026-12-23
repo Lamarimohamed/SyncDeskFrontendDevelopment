@@ -39,6 +39,7 @@ interface DataSet {
     productRestores: Record<string, RetailVersion>
     categoryFields: Record<string, Record<string, RetailVersion>>
     categoryTombstones: Record<string, RetailVersion>
+    deferredProductOps?: Record<string, VersionedRetailOperation[]>
   }
 }
 
@@ -369,7 +370,7 @@ export class MockRepository implements Repository {
       const delta = adjustmentDelta(input.type, input.quantity, product.stock)
       const adjustment = this.recordAdjustment(product, delta, input.type, input.reason, input.notes, product.stock + delta)
       this.data.products = this.data.products.map((p) =>
-        p.id === product.id ? { ...p, stock: p.stock + delta, updatedAt: this.now() } : p,
+        p.id === product.id ? { ...p, stock: adjustment.resultingStock, updatedAt: this.now() } : p,
       )
       return adjustment
     })
@@ -447,6 +448,13 @@ export class MockRepository implements Repository {
         metadata.productFields[operation.productId] = Object.fromEntries(
           Object.keys(operation.product).map((field) => [field, operation.version]),
         )
+        if (!this.data.stocks[operation.productId]) {
+          this.data.stocks[operation.productId] = EscrowedStock.create(
+            operation.replicaId,
+            operation.product.stock,
+            `${operation.productId}:${operation.operationId}`,
+          ).stateSnapshot()
+        }
       }
       if (operation.kind === 'product.delete') metadata.productTombstones[operation.productId] = operation.version
       if (operation.kind === 'product.patch') {
@@ -460,6 +468,23 @@ export class MockRepository implements Repository {
         metadata.categoryFields[operation.categoryId] = versions
       }
       if (operation.kind === 'category.delete') metadata.categoryTombstones[operation.categoryId] = operation.version
+      if (
+        operation.kind === 'inventory.restock' ||
+        operation.kind === 'inventory.decrement' ||
+        operation.kind === 'inventory.transfer'
+      ) {
+        const product = this.data.products.find((item) => item.id === operation.productId)
+        if (product) {
+          const ledger = new EscrowedStock(
+            this.engine.replicaId,
+            this.data.stocks[operation.productId] ??
+              EscrowedStock.create(this.engine.replicaId, product.stock, `${product.id}:${this.engine.replicaId}`).stateSnapshot(),
+          )
+          ledger.apply(operation as StockOperation)
+          this.data.stocks[operation.productId] = ledger.stateSnapshot()
+          product.stock = ledger.value()
+        }
+      }
       this.commit()
       return
     }
@@ -478,6 +503,11 @@ export class MockRepository implements Repository {
         ledger.apply(operation as StockOperation)
         this.data.stocks[operation.productId] = ledger.stateSnapshot()
         product.stock = ledger.value()
+      } else if (!metadata.productTombstones[operation.productId]) {
+        metadata.deferredProductOps ??= {}
+        const queue = metadata.deferredProductOps[operation.productId] ?? []
+        queue.push(operation)
+        metadata.deferredProductOps[operation.productId] = queue
       }
       this.commit()
       return
@@ -493,6 +523,22 @@ export class MockRepository implements Repository {
         ]
         this.data.tombstones = this.data.tombstones.filter((id) => id !== operation.productId)
         metadata.productRestores[operation.productId] = operation.version
+        if (!this.data.stocks[operation.productId]) {
+          this.data.stocks[operation.productId] = EscrowedStock.create(
+            operation.replicaId,
+            operation.product.stock,
+            `${operation.productId}:${operation.operationId}`,
+          ).stateSnapshot()
+        }
+        const deferred = metadata.deferredProductOps?.[operation.productId]
+        if (deferred && deferred.length > 0) {
+          delete metadata.deferredProductOps![operation.productId]
+          const ordered = [...deferred].sort((left, right) => compareRetailVersions(left.version, right.version))
+          for (const pendingOp of ordered) {
+            metadata.applied = metadata.applied.filter((id) => id !== pendingOp.operationId)
+            this.applyVersionedOperation(pendingOp, 'remote')
+          }
+        }
       }
     } else if (operation.kind === 'product.delete') {
       const currentVersion = metadata.productTombstones[operation.productId]
@@ -505,7 +551,12 @@ export class MockRepository implements Repository {
       }
     } else if (operation.kind === 'product.patch') {
       const product = this.data.products.find((item) => item.id === operation.productId)
-      if (product && !metadata.productTombstones[operation.productId]) {
+      if (!product && !metadata.productTombstones[operation.productId]) {
+        metadata.deferredProductOps ??= {}
+        const queue = metadata.deferredProductOps[operation.productId] ?? []
+        queue.push(operation)
+        metadata.deferredProductOps[operation.productId] = queue
+      } else if (product && !metadata.productTombstones[operation.productId]) {
         const versions = metadata.productFields[operation.productId] ?? {}
         for (const [field, value] of Object.entries(operation.changes)) {
           const restoreVersion = metadata.productRestores[operation.productId]
@@ -568,25 +619,47 @@ export class MockRepository implements Repository {
     const state = this.data.stocks[product.id] ??
       EscrowedStock.create(this.engine.replicaId, product.stock, `${product.id}:${this.engine.replicaId}`).stateSnapshot()
     const ledger = new EscrowedStock(this.engine.replicaId, state)
+    if (delta === 0) {
+      const adjustment: StockAdjustment = {
+        id: nextId('adj'),
+        productId: product.id,
+        type,
+        delta: 0,
+        reason,
+        notes,
+        resultingStock: ledger.value(),
+        createdAt: this.now(),
+        deviceId: THIS_DEVICE_ID,
+      }
+      this.data.adjustments = [adjustment, ...this.data.adjustments]
+      return adjustment
+    }
     if (delta < 0 && ledger.availableRights(this.engine.replicaId) < Math.abs(delta))
       throw new RepositoryError('This device has no escrow rights available for this decrement.')
+    this.data.stocks[product.id] = state
     const operationId = nextId('retail')
-    const tokenIds = delta >= 0
+    const tokenIds = delta > 0
       ? Array.from({ length: delta }, (_, index) => `${operationId}:${index}`)
       : Object.entries(ledger.snapshot().tokens)
           .filter(([, token]) => token.owner === this.engine.replicaId && !token.consumedBy)
           .slice(0, Math.abs(delta))
           .map(([tokenId]) => tokenId)
-    const stockOperation: RetailOperation = delta >= 0
+    const stockOperation: RetailOperation = delta > 0
       ? { operationId, kind: 'inventory.restock', productId: product.id, tokenIds }
       : { operationId, kind: 'inventory.decrement', productId: product.id, tokenIds }
-    ledger.apply({
-      ...stockOperation,
-      replicaId: this.engine.replicaId,
-      version: { logicalTime: Date.now(), replicaId: this.engine.replicaId, operationId },
-    } as StockOperation)
-    this.data.stocks[product.id] = ledger.stateSnapshot()
-    resultingStock = ledger.value()
+    this.enqueue({
+      kind: 'stock.adjust',
+      entityType: 'stock',
+      entityId: product.id,
+      entityLabel: product.name,
+      summary: `Stock ${delta >= 0 ? '+' : '−'}${Math.abs(delta)} (${reason})`,
+      field: 'stock',
+      crdt: 'PN-Counter',
+      discardable: false,
+      retailOperation: stockOperation,
+    })
+    const updatedLedger = new EscrowedStock(this.engine.replicaId, this.data.stocks[product.id])
+    resultingStock = updatedLedger.value()
     const adjustment: StockAdjustment = {
       id: nextId('adj'),
       productId: product.id,
@@ -599,17 +672,6 @@ export class MockRepository implements Repository {
       deviceId: THIS_DEVICE_ID,
     }
     this.data.adjustments = [adjustment, ...this.data.adjustments]
-    this.enqueue({
-      kind: 'stock.adjust',
-      entityType: 'stock',
-      entityId: product.id,
-      entityLabel: product.name,
-      summary: `Stock ${delta >= 0 ? '+' : '−'}${Math.abs(delta)} (${reason})`,
-      field: 'stock',
-      crdt: 'PN-Counter',
-      discardable: false,
-      retailOperation: stockOperation,
-    })
     return adjustment
   }
 

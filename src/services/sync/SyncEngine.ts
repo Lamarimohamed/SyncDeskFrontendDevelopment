@@ -286,7 +286,24 @@ export class SyncEngine {
         const legacy = local.filter((change) => !change.versionedOperation)
         if (legacy.length > 0) await this.opts.backendClient.syncChanges(this.replicaId, legacy)
       } catch (error) {
+        const isConflict =
+          typeof error === 'object' &&
+          error !== null &&
+          'status' in error &&
+          (error as { status?: unknown }).status === 409
         const message = error instanceof Error ? error.message : 'The backend synchronization failed.'
+        if (isConflict) {
+          this.log('conflict', 'Conflicting operation identity rejected by server', message)
+          this.update({
+            phase: 'error',
+            lastError: `Permanent conflict (HTTP 409): ${message}`,
+            pending: this.snapshot.pending.map((p) =>
+              this.inFlight.has(p.id) ? { ...p, status: 'failed', discardable: true, attempts: p.attempts + 1 } : p,
+            ),
+          })
+          this.inFlight = new Set()
+          return
+        }
         this.log('sync-failed', 'Backend synchronization failed', message)
         this.update({
           phase: 'error',
@@ -314,6 +331,7 @@ export class SyncEngine {
         return
       }
     }
+    if (this.snapshot.connectivity !== 'online') return
     const rest = this.snapshot.pending.filter((p) => !this.inFlight.has(p.id)).map((p) => ({ ...p, status: 'pending' as const }))
     const received = inbox.length
     const receivedBytes = STATE_RECEIVED_BASE_BYTES + received * 120

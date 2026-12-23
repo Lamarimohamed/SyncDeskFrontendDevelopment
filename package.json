@@ -13,6 +13,9 @@
     "typecheck": "tsc --noEmit",
     "distributed:experiment": "node scripts/run-distributed-experiment.mjs",
     "distributed:validate": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/validate-docker.ps1",
+    "experiment:v2": "node scripts/run-v2-matrix.mjs",
+    "experiment:v2:trial": "node scripts/run-v2-experiment.mjs",
+    "experiment:v2:analyze": "node scripts/analyze-v2-results.mjs",
     "backend": "node --experimental-transform-types --loader ./src/backend/api/ts-loader.mjs src/backend/api/server.ts",
     "research:gc": "node --experimental-transform-types --loader ./src/backend/api/ts-loader.mjs src/backend/research/runGcExperiment.ts"
   },

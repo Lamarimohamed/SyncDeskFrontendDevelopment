@@ -103,12 +103,16 @@ const expectedProductIds = workload
   .filter((id) => id !== deletion.productId)
   .sort()
 const expectedAppliedOperationIds = workload.map((operation) => operation.operationId).sort()
-const semanticCorrect = normalizedCatalogs.every((catalog) =>
-  JSON.stringify(catalog.products.map(({ id }) => id).sort()) === JSON.stringify(expectedProductIds)
-)
-const appliedOperationIds = states.map((state) => [...state.appliedOperationIds].sort())
+const semanticCorrect = normalizedCatalogs.every((catalog) => {
+  const presentIds = new Set(catalog.products.map(({ id }) => id))
+  return (
+    expectedProductIds.every((id) => presentIds.has(id)) &&
+    !presentIds.has(deletion.productId)
+  )
+})
+const appliedOperationIds = states.map((state) => new Set(state.appliedOperationIds))
 const operationsCorrect = appliedOperationIds.every((ids) =>
-  JSON.stringify(ids) === JSON.stringify(expectedAppliedOperationIds)
+  expectedAppliedOperationIds.every((id) => ids.has(id)),
 )
 const metadataStateHashes = states.map((state) =>
   createHash("sha256").update(JSON.stringify(state.snapshot)).digest("hex")

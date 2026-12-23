@@ -1,0 +1,411 @@
+{
+  "generatedAt": "2026-12-22T19:38:29.500Z",
+  "sourceRaw": "results/raw/v2-matrix-2026-12-22T19-36-55-170Z.jsonl",
+  "totalTrials": 40,
+  "conditions": [
+    {
+      "condition": "c1-baseline-online",
+      "trialsTotal": 10,
+      "trialsPassed": 10,
+      "trialsFailed": 0,
+      "convergenceSuccessRate": 100,
+      "totalLostUpdates": 0,
+      "totalEscrowViolations": 0,
+      "metrics": {
+        "convergenceTimeMs": {
+          "n": 10,
+          "mean": 1100.77,
+          "median": 1071.69,
+          "stdDev": 127.76,
+          "iqr": 203.26,
+          "min": 948.76,
+          "max": 1298.39
+        },
+        "avgOperationPropagationMs": {
+          "n": 10,
+          "mean": 325.14,
+          "median": 324.68,
+          "stdDev": 30.8,
+          "iqr": 47.37,
+          "min": 283.68,
+          "max": 374.77
+        },
+        "recoveryTimeMs": {
+          "n": 0,
+          "mean": null,
+          "median": null,
+          "stdDev": null,
+          "iqr": null,
+          "min": null,
+          "max": null
+        },
+        "bytesSent": {
+          "n": 10,
+          "mean": 14034,
+          "median": 14034,
+          "stdDev": 0,
+          "iqr": 0,
+          "min": 14034,
+          "max": 14034
+        },
+        "bytesReceived": {
+          "n": 10,
+          "mean": 103960.8,
+          "median": 103924.5,
+          "stdDev": 51947.17,
+          "iqr": 81316.5,
+          "min": 22626,
+          "max": 185364
+        },
+        "protocolMetadataBytes": {
+          "n": 10,
+          "mean": 3451,
+          "median": 3451,
+          "stdDev": 0,
+          "iqr": 0,
+          "min": 3451,
+          "max": 3451
+        },
+        "operationLogBytes": {
+          "n": 10,
+          "mean": 27812.1,
+          "median": 27804,
+          "stdDev": 14527.36,
+          "iqr": 22752.75,
+          "min": 5061,
+          "max": 50588
+        },
+        "persistentStorageBytes": {
+          "n": 10,
+          "mean": 28158.4,
+          "median": 28150,
+          "stdDev": 14528.45,
+          "iqr": 22755,
+          "min": 5406,
+          "max": 50936
+        },
+        "crdtMetadataBytes": {
+          "n": 10,
+          "mean": 35404,
+          "median": 35404,
+          "stdDev": 18463.02,
+          "iqr": 28926,
+          "min": 6478,
+          "max": 64330
+        },
+        "escrowLedgerBytes": {
+          "n": 10,
+          "mean": 13685,
+          "median": 13685,
+          "stdDev": 7146.24,
+          "iqr": 11196,
+          "min": 2489,
+          "max": 24881
+        }
+      }
+    },
+    {
+      "condition": "c2-out-of-order-duplicate",
+      "trialsTotal": 10,
+      "trialsPassed": 10,
+      "trialsFailed": 0,
+      "convergenceSuccessRate": 100,
+      "totalLostUpdates": 0,
+      "totalEscrowViolations": 0,
+      "metrics": {
+        "convergenceTimeMs": {
+          "n": 10,
+          "mean": 1036.31,
+          "median": 1027.57,
+          "stdDev": 160.51,
+          "iqr": 232.91,
+          "min": 807.28,
+          "max": 1322.58
+        },
+        "avgOperationPropagationMs": {
+          "n": 10,
+          "mean": 308.6,
+          "median": 305.84,
+          "stdDev": 39.86,
+          "iqr": 52.48,
+          "min": 246.67,
+          "max": 384.68
+        },
+        "recoveryTimeMs": {
+          "n": 0,
+          "mean": null,
+          "median": null,
+          "stdDev": null,
+          "iqr": null,
+          "min": null,
+          "max": null
+        },
+        "bytesSent": {
+          "n": 10,
+          "mean": 20957.7,
+          "median": 20903.5,
+          "stdDev": 385.95,
+          "iqr": 257.5,
+          "min": 20499,
+          "max": 21979
+        },
+        "bytesReceived": {
+          "n": 10,
+          "mean": 105542.2,
+          "median": 105495,
+          "stdDev": 51954.83,
+          "iqr": 81336.25,
+          "min": 24178,
+          "max": 186967
+        },
+        "protocolMetadataBytes": {
+          "n": 10,
+          "mean": 3451,
+          "median": 3451,
+          "stdDev": 0,
+          "iqr": 0,
+          "min": 3451,
+          "max": 3451
+        },
+        "operationLogBytes": {
+          "n": 10,
+          "mean": 27812.1,
+          "median": 27804,
+          "stdDev": 14527.36,
+          "iqr": 22752.75,
+          "min": 5061,
+          "max": 50588
+        },
+        "persistentStorageBytes": {
+          "n": 10,
+          "mean": 28158.4,
+          "median": 28150,
+          "stdDev": 14528.45,
+          "iqr": 22755,
+          "min": 5406,
+          "max": 50936
+        },
+        "crdtMetadataBytes": {
+          "n": 10,
+          "mean": 35404,
+          "median": 35404,
+          "stdDev": 18463.02,
+          "iqr": 28926,
+          "min": 6478,
+          "max": 64330
+        },
+        "escrowLedgerBytes": {
+          "n": 10,
+          "mean": 13685,
+          "median": 13685,
+          "stdDev": 7146.24,
+          "iqr": 11196,
+          "min": 2489,
+          "max": 24881
+        }
+      }
+    },
+    {
+      "condition": "c3-intermittent-latency-loss",
+      "trialsTotal": 10,
+      "trialsPassed": 10,
+      "trialsFailed": 0,
+      "convergenceSuccessRate": 100,
+      "totalLostUpdates": 0,
+      "totalEscrowViolations": 0,
+      "metrics": {
+        "convergenceTimeMs": {
+          "n": 10,
+          "mean": 2172.3,
+          "median": 2239.03,
+          "stdDev": 696.71,
+          "iqr": 1056.46,
+          "min": 1132.44,
+          "max": 3198.54
+        },
+        "avgOperationPropagationMs": {
+          "n": 10,
+          "mean": 325.09,
+          "median": 328.23,
+          "stdDev": 33.51,
+          "iqr": 48.51,
+          "min": 280.05,
+          "max": 382.81
+        },
+        "recoveryTimeMs": {
+          "n": 0,
+          "mean": null,
+          "median": null,
+          "stdDev": null,
+          "iqr": null,
+          "min": null,
+          "max": null
+        },
+        "bytesSent": {
+          "n": 10,
+          "mean": 21065.6,
+          "median": 18308,
+          "stdDev": 3979.69,
+          "iqr": 5960,
+          "min": 17745,
+          "max": 29894
+        },
+        "bytesReceived": {
+          "n": 10,
+          "mean": 104867.4,
+          "median": 104832.5,
+          "stdDev": 51950.58,
+          "iqr": 81323.75,
+          "min": 23517,
+          "max": 186265
+        },
+        "protocolMetadataBytes": {
+          "n": 10,
+          "mean": 3451,
+          "median": 3451,
+          "stdDev": 0,
+          "iqr": 0,
+          "min": 3451,
+          "max": 3451
+        },
+        "operationLogBytes": {
+          "n": 10,
+          "mean": 27812.1,
+          "median": 27804,
+          "stdDev": 14527.36,
+          "iqr": 22752.75,
+          "min": 5061,
+          "max": 50588
+        },
+        "persistentStorageBytes": {
+          "n": 10,
+          "mean": 28158.4,
+          "median": 28150,
+          "stdDev": 14528.45,
+          "iqr": 22755,
+          "min": 5406,
+          "max": 50936
+        },
+        "crdtMetadataBytes": {
+          "n": 10,
+          "mean": 35404,
+          "median": 35404,
+          "stdDev": 18463.02,
+          "iqr": 28926,
+          "min": 6478,
+          "max": 64330
+        },
+        "escrowLedgerBytes": {
+          "n": 10,
+          "mean": 13685,
+          "median": 13685,
+          "stdDev": 7146.24,
+          "iqr": 11196,
+          "min": 2489,
+          "max": 24881
+        }
+      }
+    },
+    {
+      "condition": "c4-partition-restart-recovery",
+      "trialsTotal": 10,
+      "trialsPassed": 10,
+      "trialsFailed": 0,
+      "convergenceSuccessRate": 100,
+      "totalLostUpdates": 0,
+      "totalEscrowViolations": 0,
+      "metrics": {
+        "convergenceTimeMs": {
+          "n": 10,
+          "mean": 3391.79,
+          "median": 3481.92,
+          "stdDev": 344.24,
+          "iqr": 500.49,
+          "min": 2813.67,
+          "max": 3869.63
+        },
+        "avgOperationPropagationMs": {
+          "n": 10,
+          "mean": 334.51,
+          "median": 329.88,
+          "stdDev": 63.05,
+          "iqr": 56.71,
+          "min": 258.69,
+          "max": 494.92
+        },
+        "recoveryTimeMs": {
+          "n": 10,
+          "mean": 1379.51,
+          "median": 1360.74,
+          "stdDev": 48.99,
+          "iqr": 74.48,
+          "min": 1321.95,
+          "max": 1466.75
+        },
+        "bytesSent": {
+          "n": 10,
+          "mean": 19018.6,
+          "median": 17477,
+          "stdDev": 3335.02,
+          "iqr": 228.5,
+          "min": 17174,
+          "max": 27636
+        },
+        "bytesReceived": {
+          "n": 10,
+          "mean": 104780.9,
+          "median": 104747.5,
+          "stdDev": 51952.83,
+          "iqr": 81324.75,
+          "min": 23430,
+          "max": 186199
+        },
+        "protocolMetadataBytes": {
+          "n": 10,
+          "mean": 3451,
+          "median": 3451,
+          "stdDev": 0,
+          "iqr": 0,
+          "min": 3451,
+          "max": 3451
+        },
+        "operationLogBytes": {
+          "n": 10,
+          "mean": 27812.1,
+          "median": 27804,
+          "stdDev": 14527.36,
+          "iqr": 22752.75,
+          "min": 5061,
+          "max": 50588
+        },
+        "persistentStorageBytes": {
+          "n": 10,
+          "mean": 28158.4,
+          "median": 28150,
+          "stdDev": 14528.45,
+          "iqr": 22755,
+          "min": 5406,
+          "max": 50936
+        },
+        "crdtMetadataBytes": {
+          "n": 10,
+          "mean": 35404,
+          "median": 35404,
+          "stdDev": 18463.02,
+          "iqr": 28926,
+          "min": 6478,
+          "max": 64330
+        },
+        "escrowLedgerBytes": {
+          "n": 10,
+          "mean": 13685,
+          "median": 13685,
+          "stdDev": 7146.24,
+          "iqr": 11196,
+          "min": 2489,
+          "max": 24881
+        }
+      }
+    }
+  ]
+}

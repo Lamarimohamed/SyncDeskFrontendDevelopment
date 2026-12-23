@@ -43,6 +43,14 @@ export class LwwRegister<T> {
     return value
   }
 
+  writeAtTimestamp(value: T, timestamp: HlcTimestamp): T {
+    const validated = HybridLogicalClock.fromJSON(timestamp).toJSON()
+    if (HybridLogicalClock.compare(validated, this.state.timestamp) > 0) {
+      this.state = { value, timestamp: validated }
+    }
+    return this.state.value as T
+  }
+
   merge(other: LwwRegister<T>): T | null {
     const winner =
       HybridLogicalClock.compare(this.state.timestamp, other.state.timestamp) >=
@@ -78,13 +86,15 @@ export class LwwRegister<T> {
     if (!data || !data.timestamp || data.timestamp.nodeId.length === 0)
       throw new Error("Invalid LWW register state")
 
+    const validatedTimestamp = HybridLogicalClock.fromJSON(data.timestamp).toJSON()
+
     const register = new LwwRegister<T>(
       nodeId,
       data.value ?? null,
-      data.timestamp,
+      validatedTimestamp,
     )
 
-    register.state = { value: data.value, timestamp: { ...data.timestamp } }
+    register.state = { value: data.value, timestamp: validatedTimestamp }
 
     return register
   }

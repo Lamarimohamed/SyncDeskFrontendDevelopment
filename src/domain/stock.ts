@@ -97,13 +97,21 @@ export class EscrowedStock {
       if (JSON.stringify(existing) !== JSON.stringify(operation)) throw new Error('Conflicting stock operation identity')
       return 'duplicate'
     }
-    if (
-      operation.kind === 'inventory.transfer' &&
-      [...this.operations.values()].some(
-        (candidate) => candidate.kind === 'inventory.transfer' && candidate.transferId === operation.transferId,
+    if (operation.kind === 'inventory.transfer') {
+      const existingTransfer = [...this.operations.values()].find(
+        (candidate): candidate is Extract<StockOperation, { kind: 'inventory.transfer' }> =>
+          candidate.kind === 'inventory.transfer' && candidate.transferId === operation.transferId,
       )
-    )
-      return 'duplicate'
+      if (existingTransfer) {
+        const sameTransfer =
+          existingTransfer.productId === operation.productId &&
+          existingTransfer.fromReplicaId === operation.fromReplicaId &&
+          existingTransfer.toReplicaId === operation.toReplicaId &&
+          JSON.stringify(existingTransfer.tokenIds) === JSON.stringify(operation.tokenIds)
+        if (!sameTransfer) throw new Error('Conflicting stock transfer identity')
+        return 'duplicate'
+      }
+    }
     if (!this.isStructurallyValid(operation)) throw new Error('Invalid stock operation')
     this.operations.set(operation.operationId, structuredClone(operation))
     this.state.operations = [...this.operations.values()].sort((left, right) =>
@@ -143,6 +151,7 @@ export class EscrowedStock {
         operation.transferId &&
           operation.fromReplicaId &&
           operation.toReplicaId &&
+          operation.fromReplicaId === operation.replicaId &&
           operation.fromReplicaId !== operation.toReplicaId,
       )
     }
@@ -156,10 +165,11 @@ export class EscrowedStock {
     const incrementComponents: Record<string, number> = {}
     const decrementComponents: Record<string, number> = {}
     const appliedOperationIds = [...this.operations.keys()].sort()
-
-    for (const operation of this.state.operations.sort((left, right) =>
+    const orderedOperations = [...this.state.operations].sort((left, right) =>
       compareRetailVersions(left.version, right.version),
-    )) {
+    )
+
+    for (const operation of orderedOperations) {
       if (operation.kind === 'inventory.restock') {
         let accepted = 0
         for (const tokenId of operation.tokenIds) {

@@ -48,10 +48,10 @@ export class ReplicaRuntime<T extends string> {
     this.counter = new PnCounter(replicaId)
   }
 
-  writeRegister(value: T): T {
-    this.clock.tick(Date.now())
+  writeRegister(value: T, nowMs = Date.now()): T {
+    const timestamp = this.clock.tick(nowMs)
 
-    return this.register.write(value, Date.now())
+    return this.register.writeAtTimestamp(value, timestamp)
   }
 
   add(value: T): Tag {
@@ -75,7 +75,7 @@ export class ReplicaRuntime<T extends string> {
   }
 
   merge(other: ReplicaRuntime<T>): void {
-    const mergedClock = this.clock.merge(other.clock)
+    this.clock.merge(other.clock)
 
     this.register.merge(other.register)
 
