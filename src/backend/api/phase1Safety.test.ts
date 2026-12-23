@@ -1,6 +1,19 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { startBackendServer, type BackendServer } from './server'
 import { ReplicaStore } from '../persistence/ReplicaStore'
+import { BackendApiClient, BackendApiError } from '@/services/backendApi'
+import { SyncEngine } from '@/services/sync/SyncEngine'
+import { createMemoryStorage } from '@/lib/storage'
+
+const waitForSyncIdleOrError = async (engine: SyncEngine, timeoutMs = 5000): Promise<void> => {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const snap = engine.getSnapshot()
+    if (snap.phase === 'idle' || snap.phase === 'error') return
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  throw new Error(`Timed out waiting for sync to settle (phase=${engine.getSnapshot().phase})`)
+}
 
 describe('Phase 1 safety: F2 poisoned-log quarantine & F3 atomic batches', () => {
   const servers: BackendServer[] = []
@@ -100,5 +113,209 @@ describe('Phase 1 safety: F2 poisoned-log quarantine & F3 atomic batches', () =>
     }
     expect(metrics.quarantinedCount).toBe(2)
     expect(metrics.quarantinedEntries.map((e) => e.operationId)).toEqual(['poison-schema', 'poison-domain'])
+  })
+})
+
+describe('Phase 1 safety: F4 chunked offline queue sync', () => {
+  const servers: BackendServer[] = []
+
+  afterEach(async () => {
+    while (servers.length > 0) await servers.pop()!.close()
+  })
+
+  it('F4a: chunks >100 offline versioned operations in FIFO order and drains the pending queue', async () => {
+    const server = await startBackendServer({ port: 0, replicaId: 'chunk-hub', store: new ReplicaStore() })
+    servers.push(server)
+    const baseUrl = `http://127.0.0.1:${server.port}`
+    const client = new BackendApiClient(baseUrl)
+
+    const engine = new SyncEngine({
+      storage: createMemoryStorage(),
+      replicaId: 'replica-chunk-a',
+      deviceId: 'dev-chunk-a',
+      connectMs: 1,
+      syncMs: 1,
+      autoSyncDelayMs: 60_000,
+      isAutoSyncEnabled: () => false,
+      backendClient: client,
+    })
+
+    engine.goOffline()
+    for (let i = 1; i <= 150; i += 1) {
+      engine.enqueue({
+        kind: 'category.create',
+        entityType: 'category',
+        entityId: `cat-${i}`,
+        entityLabel: `Category ${i}`,
+        summary: `Created category ${i}`,
+        retailOperation: {
+          operationId: `op-cat-${i}`,
+          kind: 'category.patch',
+          categoryId: `cat-${i}`,
+          changes: { name: `Category ${i}`, nameAr: '', description: '' },
+        },
+      })
+    }
+    expect(engine.getSnapshot().pending).toHaveLength(150)
+
+    engine.goOnline()
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    engine.syncNow()
+    await waitForSyncIdleOrError(engine)
+
+    expect(engine.getSnapshot().phase).toBe('idle')
+    expect(engine.getSnapshot().lastError).toBeNull()
+    expect(engine.getSnapshot().pending).toHaveLength(0)
+
+    const catRes = await fetch(`${baseUrl}/v1/sync/catalog`)
+    const catBody = (await catRes.json()) as { catalog: { categories: Array<{ id: string }> } }
+    expect(catBody.catalog.categories).toHaveLength(150)
+  })
+
+  it('F4b: chunks versioned operations by byte size to stay under the 1 MiB server body limit', async () => {
+    const server = await startBackendServer({ port: 0, replicaId: 'bytes-hub', store: new ReplicaStore() })
+    servers.push(server)
+    const baseUrl = `http://127.0.0.1:${server.port}`
+    const client = new BackendApiClient(baseUrl)
+    const pushSpy = vi.spyOn(client, 'pushVersionedOperations')
+
+    const engine = new SyncEngine({
+      storage: createMemoryStorage(),
+      replicaId: 'replica-bytes-a',
+      deviceId: 'dev-bytes-a',
+      connectMs: 1,
+      syncMs: 1,
+      autoSyncDelayMs: 60_000,
+      isAutoSyncEnabled: () => false,
+      backendClient: client,
+    })
+
+    engine.goOffline()
+    // First create a product so restocks apply cleanly
+    engine.enqueue({
+      kind: 'product.create',
+      entityType: 'product',
+      entityId: 'p-bulk',
+      entityLabel: 'Bulk Product',
+      summary: 'Created bulk product',
+      retailOperation: {
+        operationId: 'op-p-bulk-create',
+        kind: 'product.upsert',
+        product: {
+          id: 'p-bulk',
+          name: 'Bulk Product',
+          nameAr: '',
+          description: '',
+          descriptionAr: '',
+          price: 100,
+          categoryId: 'c-1',
+          availability: 'available',
+          stock: 0,
+          lowStockThreshold: 5,
+          updatedAt: 1,
+        },
+      },
+    })
+
+    // Enqueue 6 large restock operations (~210 KB each, >1.2 MiB total, well under 100 ops)
+    for (let batch = 1; batch <= 6; batch += 1) {
+      const tokenIds = Array.from({ length: 6000 }, (_, idx) => `p-bulk:replica-bytes-a:b${batch}:t${idx}`)
+      engine.enqueue({
+        kind: 'stock.adjust',
+        entityType: 'stock',
+        entityId: 'p-bulk',
+        entityLabel: 'Bulk Product',
+        summary: `Restock batch ${batch}`,
+        retailOperation: {
+          operationId: `op-restock-${batch}`,
+          kind: 'inventory.restock',
+          productId: 'p-bulk',
+          tokenIds,
+        },
+      })
+    }
+
+    engine.goOnline()
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    engine.syncNow()
+    await waitForSyncIdleOrError(engine)
+
+    expect(engine.getSnapshot().phase).toBe('idle')
+    expect(engine.getSnapshot().lastError).toBeNull()
+    expect(engine.getSnapshot().pending).toHaveLength(0)
+    expect(pushSpy.mock.calls.length).toBeGreaterThanOrEqual(3)
+
+    const catRes = await fetch(`${baseUrl}/v1/sync/catalog`)
+    const catBody = (await catRes.json()) as { catalog: { products: Array<{ id: string; stock: number }> } }
+    expect(catBody.catalog.products.find((p) => p.id === 'p-bulk')?.stock).toBe(36_000)
+  })
+
+  it('F4c: acknowledges each chunk immediately so a mid-way failure resumes from the failed chunk', async () => {
+    const server = await startBackendServer({ port: 0, replicaId: 'resume-hub', store: new ReplicaStore() })
+    servers.push(server)
+    const baseUrl = `http://127.0.0.1:${server.port}`
+    const client = new BackendApiClient(baseUrl)
+
+    const originalPush = client.pushVersionedOperations.bind(client)
+    let callCount = 0
+    const pushedBatches: string[][] = []
+    vi.spyOn(client, 'pushVersionedOperations').mockImplementation(async (ops) => {
+      callCount += 1
+      pushedBatches.push(ops.map((o) => o.operationId))
+      if (callCount === 2) {
+        throw new BackendApiError(0, 'backend_unavailable', 'Simulated drop on chunk 2')
+      }
+      return originalPush(ops)
+    })
+
+    const engine = new SyncEngine({
+      storage: createMemoryStorage(),
+      replicaId: 'replica-resume-a',
+      deviceId: 'dev-resume-a',
+      connectMs: 1,
+      syncMs: 1,
+      autoSyncDelayMs: 60_000,
+      isAutoSyncEnabled: () => false,
+      backendClient: client,
+    })
+
+    engine.goOffline()
+    for (let i = 1; i <= 150; i += 1) {
+      engine.enqueue({
+        kind: 'category.create',
+        entityType: 'category',
+        entityId: `cat-r-${i}`,
+        entityLabel: `Resume Cat ${i}`,
+        summary: `Created resume cat ${i}`,
+        retailOperation: {
+          operationId: `op-resume-${i}`,
+          kind: 'category.patch',
+          categoryId: `cat-r-${i}`,
+          changes: { name: `Resume Cat ${i}`, nameAr: '', description: '' },
+        },
+      })
+    }
+
+    engine.goOnline()
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    engine.syncNow()
+    await waitForSyncIdleOrError(engine)
+
+    // Chunk 1 (100 ops) succeeded and was acknowledged; only 50 ops remain failed in pending.
+    expect(engine.getSnapshot().phase).toBe('error')
+    expect(engine.getSnapshot().pending).toHaveLength(50)
+    expect(engine.getSnapshot().pending[0]?.versionedOperation?.operationId).toBe('op-resume-101')
+
+    // Retry resumes from chunk 2 (only the remaining 50 ops, never re-sending chunk 1).
+    engine.syncNow()
+    await waitForSyncIdleOrError(engine)
+
+    expect(engine.getSnapshot().phase).toBe('idle')
+    expect(engine.getSnapshot().pending).toHaveLength(0)
+    expect(pushedBatches).toHaveLength(3)
+    expect(pushedBatches[0]).toHaveLength(100)
+    expect(pushedBatches[1]).toHaveLength(50)
+    expect(pushedBatches[2]).toHaveLength(50)
+    expect(pushedBatches[2]?.[0]).toBe('op-resume-101')
   })
 })

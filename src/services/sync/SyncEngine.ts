@@ -61,6 +61,42 @@ const OP_OVERHEAD_BYTES = 96
 const STATE_RECEIVED_BASE_BYTES = 180
 const MERGE_RULE = 'Last-writer-wins register: the value with the later timestamp is kept; the other value is overwritten, not preserved.'
 
+export const MAX_SYNC_BATCH_OPS = 100
+export const MAX_SYNC_BATCH_BYTES = 512 * 1024
+const BATCH_ENVELOPE_BYTES = 17 // {"operations":[]}
+
+const textEncoder = new TextEncoder()
+
+/**
+ * Splits ordered operations into FIFO chunks respecting both the server's
+ * maximum operation count (100) and maximum HTTP body size (1 MiB, capped at 512 KiB).
+ */
+export function chunkByBatchLimits<T>(
+  items: readonly T[],
+  getOperation: (item: T) => VersionedRetailOperation,
+  maxOps = MAX_SYNC_BATCH_OPS,
+  maxBodyBytes = MAX_SYNC_BATCH_BYTES,
+): T[][] {
+  const chunks: T[][] = []
+  let current: T[] = []
+  let currentBytes = BATCH_ENVELOPE_BYTES
+
+  for (const item of items) {
+    const opBytes = textEncoder.encode(JSON.stringify(getOperation(item))).byteLength
+    const separatorBytes = current.length === 0 ? 0 : 1
+    if (current.length > 0 && (current.length >= maxOps || currentBytes + separatorBytes + opBytes > maxBodyBytes)) {
+      chunks.push(current)
+      current = []
+      currentBytes = BATCH_ENVELOPE_BYTES
+    }
+    current.push(item)
+    currentBytes += (current.length === 1 ? 0 : 1) + opBytes
+  }
+
+  if (current.length > 0) chunks.push(current)
+  return chunks
+}
+
 export class SyncEngine {
   readonly replicaId: string
   readonly deviceId: string
@@ -293,21 +329,52 @@ export class SyncEngine {
 
     const inbox = this.remote
     const local = this.snapshot.pending.filter((p) => this.inFlight.has(p.id))
+    let activeChunkIds: Set<string> | null = null
     if (this.opts.backendClient && local.length > 0) {
       try {
-        const versioned = local.flatMap((change) => change.versionedOperation ? [change.versionedOperation] : [])
-        if (versioned.length > 0) {
-          const results = await this.opts.backendClient.pushVersionedOperations(versioned)
-          const outcomes = results
-            .map((result) => result.stockOutcome)
-            .filter((outcome): outcome is StockOperationOutcome => Boolean(outcome))
-          if (outcomes.length > 0) {
-            this.latestStockOutcome = outcomes[outcomes.length - 1]
-            this.update({ latestStockOutcome: this.latestStockOutcome })
+        const versionedChanges = local.filter((change) => Boolean(change.versionedOperation))
+        if (versionedChanges.length > 0) {
+          const chunks = chunkByBatchLimits(versionedChanges, (change) => change.versionedOperation!)
+          for (const chunk of chunks) {
+            if (this.snapshot.connectivity !== 'online') return
+            activeChunkIds = new Set(chunk.map((change) => change.id))
+            const results = await this.opts.backendClient.pushVersionedOperations(
+              chunk.map((change) => change.versionedOperation!),
+            )
+            const outcomes = results
+              .map((result) => result.stockOutcome)
+              .filter((outcome): outcome is StockOperationOutcome => Boolean(outcome))
+            if (outcomes.length > 0) {
+              this.latestStockOutcome = outcomes[outcomes.length - 1]
+            }
+            for (const id of activeChunkIds) this.inFlight.delete(id)
+            const chunkBytesSent = chunk.reduce((sum, p) => sum + p.sizeBytes, 0)
+            this.update({
+              pending: this.snapshot.pending.filter((p) => !activeChunkIds!.has(p.id)),
+              latestStockOutcome: this.latestStockOutcome,
+              counters: {
+                ...this.snapshot.counters,
+                bytesSent: this.snapshot.counters.bytesSent + chunkBytesSent,
+              },
+            })
+            activeChunkIds = null
           }
         }
         const legacy = local.filter((change) => !change.versionedOperation)
-        if (legacy.length > 0) await this.opts.backendClient.syncChanges(this.replicaId, legacy)
+        if (legacy.length > 0 && this.snapshot.connectivity === 'online') {
+          activeChunkIds = new Set(legacy.map((change) => change.id))
+          await this.opts.backendClient.syncChanges(this.replicaId, legacy)
+          for (const id of activeChunkIds) this.inFlight.delete(id)
+          const legacyBytesSent = legacy.reduce((sum, p) => sum + p.sizeBytes, 0)
+          this.update({
+            pending: this.snapshot.pending.filter((p) => !activeChunkIds!.has(p.id)),
+            counters: {
+              ...this.snapshot.counters,
+              bytesSent: this.snapshot.counters.bytesSent + legacyBytesSent,
+            },
+          })
+          activeChunkIds = null
+        }
       } catch (error) {
         const isConflict =
           typeof error === 'object' &&
@@ -316,13 +383,17 @@ export class SyncEngine {
           (error as { status?: unknown }).status === 409
         const message = error instanceof Error ? error.message : 'The backend synchronization failed.'
         if (isConflict) {
+          const failedChunkIds = activeChunkIds ?? this.inFlight
           this.log('conflict', 'Conflicting operation identity rejected by server', message)
           this.update({
             phase: 'error',
             lastError: `Permanent conflict (HTTP 409): ${message}`,
-            pending: this.snapshot.pending.map((p) =>
-              this.inFlight.has(p.id) ? { ...p, status: 'failed', discardable: true, attempts: p.attempts + 1 } : p,
-            ),
+            pending: this.snapshot.pending.map((p) => {
+              if (failedChunkIds.has(p.id)) {
+                return { ...p, status: 'failed', discardable: true, attempts: p.attempts + 1 }
+              }
+              return this.inFlight.has(p.id) ? { ...p, status: 'pending' } : p
+            }),
           })
           this.inFlight = new Set()
           return
@@ -375,7 +446,7 @@ export class SyncEngine {
     }
     this.remote = []
 
-    const sent = local.reduce((sum, p) => sum + p.sizeBytes, 0)
+    const sent = local.filter((p) => this.inFlight.has(p.id)).reduce((sum, p) => sum + p.sizeBytes, 0)
     const at = this.opts.now()
     this.log('merge-completed', 'Merge completed')
     this.log('converged', 'Replicas converged', 'Pending changes: 0')
