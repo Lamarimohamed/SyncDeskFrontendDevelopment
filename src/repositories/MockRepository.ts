@@ -179,8 +179,17 @@ export class MockRepository implements Repository {
         return catalog.categories.find((remote) => remote.id === category.id) ?? category
       })
       for (const product of catalog.products) {
-        if (!pendingProductIds.has(product.id) && stockStates[product.id])
-          this.data.stocks[product.id] = structuredClone(stockStates[product.id])
+        if (!pendingProductIds.has(product.id)) {
+          if (stockStates[product.id]) {
+            this.data.stocks[product.id] = structuredClone(stockStates[product.id])
+          } else {
+            this.data.stocks[product.id] = EscrowedStock.create(
+              'server',
+              product.stock,
+              `${product.id}:server`,
+            ).stateSnapshot()
+          }
+        }
       }
       this.data.base = {
         products: structuredClone(this.data.products),

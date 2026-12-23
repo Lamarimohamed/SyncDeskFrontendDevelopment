@@ -346,6 +346,15 @@ export class SyncEngine {
               .filter((outcome): outcome is StockOperationOutcome => Boolean(outcome))
             if (outcomes.length > 0) {
               this.latestStockOutcome = outcomes[outcomes.length - 1]
+              for (const outcome of outcomes) {
+                if (outcome.status === 'no-effect' || outcome.status === 'rejected' || outcome.status === 'conflict') {
+                  this.log(
+                    'conflict',
+                    'Stock operation had no effect on server',
+                    `${outcome.operationId}: ${outcome.reason ?? outcome.status}`,
+                  )
+                }
+              }
             }
             for (const id of activeChunkIds) this.inFlight.delete(id)
             const chunkBytesSent = chunk.reduce((sum, p) => sum + p.sizeBytes, 0)
@@ -526,6 +535,14 @@ export class SyncEngine {
     this.listeners.forEach((l) => l())
   }
 
+  setCursor(cursor: number): void {
+    if (!Number.isSafeInteger(cursor) || cursor < 0) return
+    if (cursor > this.cursor) {
+      this.cursor = cursor
+      this.commit()
+    }
+  }
+
   private persist(): void {
     const s = this.snapshot
     const data: Persisted = {
@@ -541,6 +558,7 @@ export class SyncEngine {
       cursor: this.cursor,
       logicalTime: this.logicalTime,
       appliedOperationIds: [...this.appliedOperationIds],
+      latestStockOutcome: this.latestStockOutcome,
     }
     writeJson(this.opts.storage, STORAGE_KEY, data)
   }

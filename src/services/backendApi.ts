@@ -24,6 +24,7 @@ export interface BackendBootstrapResponse {
   stockStates: Record<string, EscrowedStockState>
   tombstonedProductIds?: string[]
   tombstonedCategoryIds?: string[]
+  cursor?: number
   allocation?: Record<string, number>
 }
 

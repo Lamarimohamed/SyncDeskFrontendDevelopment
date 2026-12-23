@@ -70,6 +70,10 @@ export const initializeBackendBootstrap = async (
     })
   }
   await targetRepository.hydrateBootstrap(bootstrap)
+  const bootstrapCursor = bootstrap.cursor ?? bootstrap.initialization.logLength ?? 0
+  if (bootstrapCursor > 0) {
+    targetEngine.setCursor(bootstrapCursor)
+  }
   if (targetEngine.getSnapshot().connectivity === 'offline') {
     targetEngine.goOnline()
   }

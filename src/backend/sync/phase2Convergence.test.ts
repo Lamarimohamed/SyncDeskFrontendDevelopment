@@ -288,3 +288,167 @@ describe('Phase 2 convergence: F6 unified client/server projection (A5, A6)', ()
     expect(forward.catalog.categories.map((c) => c.id)).toEqual(['c-perm'])
   })
 })
+
+describe('Phase 2 convergence: F7 late-joiner stock ledger, bootstrap cursor & ignored-op visibility (A3)', () => {
+  const servers: BackendServer[] = []
+
+  afterEach(async () => {
+    while (servers.length > 0) await servers.pop()!.close()
+  })
+
+  it('F7a (A3): late joiner receives stock ledger + cursor on bootstrap and sells before first pull without losing the sale', async () => {
+    const { initializeBackendBootstrap } = await import('@/services/container')
+    const server = await startBackendServer({ port: 0, replicaId: 'f7-hub', store: new ReplicaStore() })
+    servers.push(server)
+    const client = new BackendApiClient(`http://127.0.0.1:${server.port}`)
+    const baseSeed = buildSeed(1)
+    const product = { ...baseSeed.products[0], id: 'p-late', stock: 10 }
+
+    await client.pushVersionedOperations([
+      {
+        schemaVersion: 2,
+        operationId: 'seed-p-late',
+        replicaId: 'f7-hub',
+        version: { logicalTime: 1, replicaId: 'f7-hub', operationId: 'seed-p-late' },
+        kind: 'product.restore',
+        productId: product.id,
+        product,
+      },
+    ])
+
+    const storageB = createMemoryStorage()
+    const engineB = new SyncEngine({
+      storage: storageB,
+      replicaId: 'late-joiner-b',
+      deviceId: 'dev-b',
+      connectMs: 1,
+      syncMs: 1,
+      autoSyncDelayMs: 60_000,
+      isAutoSyncEnabled: () => false,
+      backendClient: client,
+    })
+    const repoB = new MockRepository(engineB, storageB, baseSeed, { latencyMs: 0, now: () => 1 })
+
+    try {
+      await initializeBackendBootstrap(client, engineB, repoB)
+
+      // Cursor must have advanced to the bootstrap log position (1)
+      const persistedAfterBootstrap = JSON.parse(storageB.getItem('syncdesk.sync.v1') ?? '{}') as { cursor?: number }
+      expect(persistedAfterBootstrap.cursor).toBe(1)
+
+      // Late joiner goes offline and sells 3 units BEFORE any pull
+      engineB.goOffline()
+      await repoB.adjustStock({
+        productId: product.id,
+        type: 'remove',
+        quantity: 3,
+        reason: 'sale',
+        notes: 'Sale before first pull',
+      })
+      expect((await repoB.getProduct(product.id)).stock).toBe(7)
+
+      // Reconnect and sync
+      engineB.goOnline()
+      await new Promise((resolve) => setTimeout(resolve, 15))
+      engineB.syncNow()
+      await waitForSyncIdle(engineB)
+
+      expect(engineB.getSnapshot().latestStockOutcome).toMatchObject({ status: 'applied' })
+      expect((await repoB.getProduct(product.id)).stock).toBe(7)
+      expect((await client.getRetailCatalog()).products.find((p) => p.id === product.id)?.stock).toBe(7)
+    } finally {
+      engineB.dispose()
+    }
+  })
+
+  it('F7b (A3): hydrating a remote product without stockStates does not mint fake local tokens', async () => {
+    const baseSeed = buildSeed(1)
+    const storage = createMemoryStorage()
+    const engine = new SyncEngine({
+      storage,
+      replicaId: 'late-no-ledger',
+      deviceId: 'dev-no-ledger',
+      isAutoSyncEnabled: () => false,
+    })
+    const repo = new MockRepository(engine, storage, { ...baseSeed, products: [], categories: [] }, { latencyMs: 0, now: () => 1 })
+
+    try {
+      const remoteProduct = { ...baseSeed.products[0], id: 'p-remote-no-ledger', stock: 10 }
+      await repo.hydrateCatalog({ products: [remoteProduct], categories: [baseSeed.categories[0]] })
+
+      // Without server-allocated rights, local replica cannot invent tokens and oversell
+      await expect(
+        repo.adjustStock({
+          productId: remoteProduct.id,
+          type: 'remove',
+          quantity: 1,
+          reason: 'sale',
+          notes: 'Should fail without rights',
+        }),
+      ).rejects.toThrow(/no escrow rights/i)
+    } finally {
+      engine.dispose()
+    }
+  })
+
+  it('F7c: ignored (no-effect) stock operations returned by the server are surfaced visibly in activity log and persisted', async () => {
+    const server = await startBackendServer({ port: 0, replicaId: 'f7c-hub', store: new ReplicaStore() })
+    servers.push(server)
+    const client = new BackendApiClient(`http://127.0.0.1:${server.port}`)
+    const storage = createMemoryStorage()
+    const engine = new SyncEngine({
+      storage,
+      replicaId: 'replica-f7c',
+      deviceId: 'dev-f7c',
+      connectMs: 1,
+      syncMs: 1,
+      autoSyncDelayMs: 60_000,
+      isAutoSyncEnabled: () => false,
+      backendClient: client,
+    })
+
+    try {
+      engine.goOffline()
+      engine.enqueue({
+        kind: 'stock.adjust',
+        entityType: 'stock',
+        entityId: 'p-missing-rights',
+        entityLabel: 'Espresso',
+        summary: 'Decrement with unknown token',
+        crdt: 'PN-Counter',
+        discardable: false,
+        retailOperation: {
+          operationId: 'op-ignored-decrement',
+          kind: 'inventory.decrement',
+          productId: 'p-missing-rights',
+          tokenIds: ['unknown-token-1'],
+        },
+      })
+
+      engine.goOnline()
+      await new Promise((resolve) => setTimeout(resolve, 15))
+      engine.syncNow()
+      await waitForSyncIdle(engine)
+
+      const snap = engine.getSnapshot()
+      expect(snap.latestStockOutcome).toMatchObject({
+        operationId: 'op-ignored-decrement',
+        status: 'no-effect',
+      })
+      expect(
+        snap.activity.some((ev) => ev.kind === 'conflict' && ev.detail?.includes('op-ignored-decrement')),
+      ).toBe(true)
+
+      // Verify latestStockOutcome is persisted across reload
+      const persisted = JSON.parse(storage.getItem('syncdesk.sync.v1') ?? '{}') as {
+        latestStockOutcome?: { operationId: string; status: string }
+      }
+      expect(persisted.latestStockOutcome).toMatchObject({
+        operationId: 'op-ignored-decrement',
+        status: 'no-effect',
+      })
+    } finally {
+      engine.dispose()
+    }
+  })
+})
