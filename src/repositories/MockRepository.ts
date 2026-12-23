@@ -39,6 +39,7 @@ interface DataSet {
     productRestores: Record<string, RetailVersion>
     categoryFields: Record<string, Record<string, RetailVersion>>
     categoryTombstones: Record<string, RetailVersion>
+    deferredProductOps?: Record<string, VersionedRetailOperation[]>
   }
 }
 
@@ -624,6 +625,11 @@ export class MockRepository implements Repository {
         ledger.apply(operation as StockOperation)
         this.data.stocks[operation.productId] = ledger.stateSnapshot()
         product.stock = ledger.value()
+      } else if (!metadata.productTombstones[operation.productId]) {
+        metadata.deferredProductOps ??= {}
+        const queue = metadata.deferredProductOps[operation.productId] ?? []
+        queue.push(operation)
+        metadata.deferredProductOps[operation.productId] = queue
       }
       this.commit()
       return true
@@ -678,6 +684,15 @@ export class MockRepository implements Repository {
           ]
           this.data.tombstones = this.data.tombstones.filter((id) => id !== operation.productId)
         }
+        const deferred = metadata.deferredProductOps?.[operation.productId]
+        if (deferred && deferred.length > 0) {
+          delete metadata.deferredProductOps![operation.productId]
+          const ordered = [...deferred].sort((left, right) => compareRetailVersions(left.version, right.version))
+          for (const pendingOp of ordered) {
+            metadata.applied = metadata.applied.filter((id) => id !== pendingOp.operationId)
+            this.applyVersionedOperation(pendingOp, 'remote')
+          }
+        }
       }
     } else if (operation.kind === 'product.delete') {
       const currentVersion = metadata.productTombstones[operation.productId]
@@ -690,7 +705,12 @@ export class MockRepository implements Repository {
       }
     } else if (operation.kind === 'product.patch') {
       const product = this.data.products.find((item) => item.id === operation.productId)
-      if (product && !metadata.productTombstones[operation.productId]) {
+      if (!product && !metadata.productTombstones[operation.productId]) {
+        metadata.deferredProductOps ??= {}
+        const queue = metadata.deferredProductOps[operation.productId] ?? []
+        queue.push(operation)
+        metadata.deferredProductOps[operation.productId] = queue
+      } else if (product && !metadata.productTombstones[operation.productId]) {
         const versions = metadata.productFields[operation.productId] ?? {}
         for (const [field, value] of Object.entries(operation.changes)) {
           const restoreVersion = metadata.productRestores[operation.productId]
@@ -771,16 +791,32 @@ export class MockRepository implements Repository {
     const state = this.data.stocks[product.id] ??
       EscrowedStock.create(this.engine.replicaId, product.stock, `${product.id}:${this.engine.replicaId}`).stateSnapshot()
     const ledger = new EscrowedStock(this.engine.replicaId, state)
+    if (delta === 0) {
+      const adjustment: StockAdjustment = {
+        id: nextId('adj'),
+        productId: product.id,
+        type,
+        delta: 0,
+        reason,
+        notes,
+        resultingStock: ledger.value(),
+        createdAt: this.now(),
+        deviceId: THIS_DEVICE_ID,
+      }
+      this.data.adjustments = [adjustment, ...this.data.adjustments]
+      return adjustment
+    }
     if (delta < 0 && ledger.availableRights(this.engine.replicaId) < Math.abs(delta))
       throw new RepositoryError('This device has no escrow rights available for this decrement.')
+    this.data.stocks[product.id] = state
     const operationId = nextId('retail')
-    const tokenIds = delta >= 0
+    const tokenIds = delta > 0
       ? Array.from({ length: delta }, (_, index) => `${operationId}:${index}`)
       : Object.entries(ledger.snapshot().tokens)
           .filter(([, token]) => token.owner === this.engine.replicaId && !token.consumedBy)
           .slice(0, Math.abs(delta))
           .map(([tokenId]) => tokenId)
-    const stockOperation: RetailOperation = delta >= 0
+    const stockOperation: RetailOperation = delta > 0
       ? { operationId, kind: 'inventory.restock', productId: product.id, tokenIds }
       : { operationId, kind: 'inventory.decrement', productId: product.id, tokenIds }
     this.enqueue({

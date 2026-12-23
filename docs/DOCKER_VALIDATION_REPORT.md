@@ -14,25 +14,27 @@
 
 ## Runtime status
 
-Docker was not available in the validation environment. The commands
-`docker --version` and `docker compose version` failed with PowerShell's
-`docker : The term 'docker' is not recognized` error. Therefore no Docker
-build, container startup, health check, restart, network disconnect, or Compose
-log result is claimed here. The exact validation command
-`npm run distributed:validate` was also executed and stopped at
-`scripts/validate-docker.ps1:3` for the same reason.
+### Verified Docker execution (2026-12-22)
 
-Run the complete external validation from the repository root on a host with
-Docker Engine and Compose:
+Executed on Ubuntu 24.04 Linux with Docker Engine `29.10.0` and Docker Compose
+`v5.8.0` via `BASE_SEED=20261104 PARTITION_SEED=20261105 bash scripts/validate-docker.sh`:
 
-```text
-npm run distributed:validate
-```
+- Three independent backend containers (`replica-a`, `replica-b`, `replica-c`) built, started, and passed `/health` checks.
+- Initial 3-replica run (seed `20261104`): `converged: true`, `finalCorrectness: true`, `convergenceTimeMs: 135`.
+- Replica restart (`docker compose restart replica-b`) + replay: `converged: true`, `operationsApplied: 0`, `operationsDeduplicated: 24`, `convergenceTimeMs: 194`.
+- Real network partition (`docker network disconnect syncdesk <replica-c>`): verified `replica-c` unreachable; partition writes on `replica-a` and `replica-b` (seed `20261105`) converged (`convergenceTimeMs: 130`).
+- Reconnect (`docker network connect --alias replica-c syncdesk <replica-c>`) + 3-replica run (seed `20261105`): `converged: true`, `finalCorrectness: true`, `convergenceTimeMs: 125`.
+- Clean shutdown via `docker compose down` (volumes preserved).
 
-The script executes `docker compose config`, `build`, `up`, `ps`, per-replica
-health checks, the experiment, a replica restart, a temporary Docker network
-disconnect/reconnect, a second experiment, logs, and clean shutdown. It fails
-on any unsuccessful command.
+See [docs/EXPERIMENTAL_PROTOCOL.md](./EXPERIMENTAL_PROTOCOL.md) for the full results table.
+
+### Historical note (prior baseline `97628a3`)
+
+In the earlier Windows validation environment, Docker was not installed and
+`npm run distributed:validate` could not run. Both `scripts/validate-docker.sh`
+(Linux/macOS) and `scripts/validate-docker.ps1` (Windows PowerShell) have been
+updated to use `--no-deps` during partition runs and `--alias replica-c` on
+network reconnect.
 
 ## Supported failure semantics
 

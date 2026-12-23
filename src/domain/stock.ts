@@ -108,13 +108,22 @@ export class EscrowedStock {
         return { operationId: operation.operationId, status: 'conflict', reason: 'Conflicting stock operation identity' }
       return { operationId: operation.operationId, status: 'duplicate' }
     }
-    if (
-      operation.kind === 'inventory.transfer' &&
-      [...this.operations.values()].some(
-        (candidate) => candidate.kind === 'inventory.transfer' && candidate.transferId === operation.transferId,
+    if (operation.kind === 'inventory.transfer') {
+      const existingTransfer = [...this.operations.values()].find(
+        (candidate): candidate is Extract<StockOperation, { kind: 'inventory.transfer' }> =>
+          candidate.kind === 'inventory.transfer' && candidate.transferId === operation.transferId,
       )
-    )
-      return { operationId: operation.operationId, status: 'duplicate', reason: 'Transfer identity was already processed' }
+      if (existingTransfer) {
+        const sameTransfer =
+          existingTransfer.productId === operation.productId &&
+          existingTransfer.fromReplicaId === operation.fromReplicaId &&
+          existingTransfer.toReplicaId === operation.toReplicaId &&
+          JSON.stringify(existingTransfer.tokenIds) === JSON.stringify(operation.tokenIds)
+        if (!sameTransfer)
+          return { operationId: operation.operationId, status: 'conflict', reason: 'Conflicting stock transfer identity' }
+        return { operationId: operation.operationId, status: 'duplicate', reason: 'Transfer identity was already processed' }
+      }
+    }
     if (!this.isStructurallyValid(operation))
       return { operationId: operation.operationId, status: 'rejected', reason: 'Invalid stock operation' }
     const before = this.snapshotValue
@@ -190,6 +199,7 @@ export class EscrowedStock {
         operation.transferId &&
           operation.fromReplicaId &&
           operation.toReplicaId &&
+          operation.fromReplicaId === operation.replicaId &&
           operation.fromReplicaId !== operation.toReplicaId,
       )
     }
@@ -207,10 +217,11 @@ export class EscrowedStock {
     const incrementComponents: Record<string, number> = {}
     const decrementComponents: Record<string, number> = {}
     const appliedOperationIds = [...this.operations.keys()].sort()
-
-    for (const operation of this.state.operations.sort((left, right) =>
+    const orderedOperations = [...this.state.operations].sort((left, right) =>
       compareRetailVersions(left.version, right.version),
-    )) {
+    )
+
+    for (const operation of orderedOperations) {
       if (operation.kind === 'inventory.restock') {
         let accepted = 0
         for (const tokenId of operation.tokenIds) {

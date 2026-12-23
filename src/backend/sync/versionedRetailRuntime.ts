@@ -19,12 +19,16 @@ export interface VersionedRetailRuntimeSnapshot {
 
 export class VersionedRetailRuntime {
   private readonly replicaId: string
-  private readonly applied = new Set<string>()
-  private readonly products = new Map<string, ProductRecord>()
-  private readonly categories = new Map<string, CategoryRecord>()
-  private readonly inventory = new Map<string, number>()
-  private readonly stocks = new Map<string, EscrowedStock>()
-  private readonly stockOutcomes = new Map<string, StockOperationOutcome>()
+  private readonly initialProducts: Product[]
+  private readonly initialCategories: Category[]
+  private readonly initialStockStates: Record<string, EscrowedStockState>
+  private readonly appliedOperations = new Map<string, VersionedRetailOperation>()
+  private maxVersion: VersionedRetailOperation["version"] | null = null
+  private products = new Map<string, ProductRecord>()
+  private categories = new Map<string, CategoryRecord>()
+  private inventory = new Map<string, number>()
+  private stocks = new Map<string, EscrowedStock>()
+  private stockOutcomes = new Map<string, StockOperationOutcome>()
 
   constructor(
     initial: { products: Product[]; categories: Category[] } = { products: [], categories: [] },
@@ -32,26 +36,119 @@ export class VersionedRetailRuntime {
     stockStates: Record<string, EscrowedStockState> = {},
   ) {
     this.replicaId = replicaId
-    for (const [productId, state] of Object.entries(stockStates)) {
-      this.stocks.set(productId, new EscrowedStock(replicaId, state))
+    this.initialProducts = structuredClone(initial.products)
+    this.initialCategories = structuredClone(initial.categories)
+    this.initialStockStates = structuredClone(stockStates)
+    this.resetProjection()
+  }
+
+  private resetProjection(): void {
+    this.products = new Map()
+    this.categories = new Map()
+    this.inventory = new Map()
+    this.stocks = new Map()
+    this.stockOutcomes = new Map()
+    for (const [productId, state] of Object.entries(this.initialStockStates)) {
+      this.stocks.set(productId, new EscrowedStock(this.replicaId, state))
     }
-    for (const product of initial.products) {
+    for (const product of this.initialProducts) {
       this.products.set(product.id, { fields: structuredClone(product), fieldVersions: {} })
       if (!this.stocks.has(product.id)) {
         this.stocks.set(
           product.id,
-          EscrowedStock.create(replicaId, product.stock, `${product.id}:${replicaId}`),
+          EscrowedStock.create(this.replicaId, product.stock, `${product.id}:${this.replicaId}`),
         )
       }
       this.setStockValue(product.id, this.stocks.get(product.id)!.value())
     }
-    for (const category of initial.categories) this.categories.set(category.id, { fields: structuredClone(category), fieldVersions: {} })
+    for (const category of this.initialCategories) {
+      this.categories.set(category.id, { fields: structuredClone(category), fieldVersions: {} })
+    }
   }
 
   apply(operation: VersionedRetailOperation): "applied" | "duplicate" {
-    if (this.applied.has(operation.operationId)) return "duplicate"
+    const existing = this.appliedOperations.get(operation.operationId)
+    if (existing) {
+      if (JSON.stringify(existing) !== JSON.stringify(operation)) {
+        throw new Error(`Conflicting payload for operation ${operation.operationId}`)
+      }
+      return "duplicate"
+    }
     this.validateDomainOperation(operation)
-    this.applied.add(operation.operationId)
+    const cloned = structuredClone(operation)
+    const isOutOfOrder =
+      this.maxVersion !== null && compareRetailVersions(cloned.version, this.maxVersion) < 0
+    const isStockOp =
+      cloned.kind === "inventory.adjust" ||
+      cloned.kind === "inventory.restock" ||
+      cloned.kind === "inventory.decrement" ||
+      cloned.kind === "inventory.transfer"
+    const beforeStock =
+      isOutOfOrder && isStockOp ? this.stocks.get(cloned.productId)?.snapshot() : undefined
+    this.appliedOperations.set(cloned.operationId, cloned)
+    if (isOutOfOrder) {
+      this.rebuildProjection()
+      if (isStockOp) {
+        const afterStock = this.stocks.get(cloned.productId)?.snapshot()
+        const changed =
+          beforeStock !== undefined &&
+          afterStock !== undefined &&
+          JSON.stringify({
+            value: beforeStock.value,
+            availableRights: beforeStock.availableRights,
+            tokens: beforeStock.tokens,
+          }) !==
+            JSON.stringify({
+              value: afterStock.value,
+              availableRights: afterStock.availableRights,
+              tokens: afterStock.tokens,
+            })
+        if (changed) {
+          this.stockOutcomes.set(cloned.operationId, {
+            operationId: cloned.operationId,
+            status: "applied",
+          })
+        }
+      }
+    } else {
+      this.applySingle(cloned)
+      this.maxVersion = cloned.version
+    }
+    return "applied"
+  }
+
+  private rebuildProjection(): void {
+    const savedAllocations = new Map<string, Record<string, string>>()
+    for (const [productId, stock] of this.stocks.entries()) {
+      const alloc = stock.stateSnapshot().allocations
+      if (alloc && Object.keys(alloc).length > 0) {
+        savedAllocations.set(productId, structuredClone(alloc))
+      }
+    }
+    this.resetProjection()
+    const ordered = [...this.appliedOperations.values()].sort((left, right) =>
+      compareRetailVersions(left.version, right.version),
+    )
+    for (const operation of ordered) {
+      this.applySingle(operation)
+      const alloc = savedAllocations.get(
+        'productId' in operation ? operation.productId : '',
+      )
+      if (alloc && 'productId' in operation) {
+        const stock = this.stocks.get(operation.productId)
+        if (stock) {
+          const state = stock.stateSnapshot()
+          state.allocations = { ...(state.allocations ?? {}), ...alloc }
+          const updated = new EscrowedStock(this.replicaId, state)
+          this.stocks.set(operation.productId, updated)
+          this.setStockValue(operation.productId, updated.value())
+        }
+      }
+    }
+    this.maxVersion = ordered.at(-1)?.version ?? null
+  }
+
+  private applySingle(operation: VersionedRetailOperation): void {
     const version = operation.version
     if (operation.kind === "product.patch") {
       const record = this.products.get(operation.productId)
@@ -230,11 +327,10 @@ export class VersionedRetailRuntime {
       this.stockOutcomes.set(operation.operationId, stock.apply(operation as StockOperation))
       this.setStockValue(operation.productId, stock.value())
     }
-    return "applied"
   }
 
   validate(operation: VersionedRetailOperation): void {
-    if (!this.applied.has(operation.operationId)) this.validateDomainOperation(operation)
+    if (!this.appliedOperations.has(operation.operationId)) this.validateDomainOperation(operation)
   }
 
   stockOutcome(operationId: string): StockOperationOutcome | undefined {
@@ -260,7 +356,19 @@ export class VersionedRetailRuntime {
     }
   }
 
-  operationIds(): string[] { return [...this.applied].sort() }
+  tombstonedProductIds(): Set<string> {
+    return new Set(
+      [...this.products.entries()].filter(([, record]) => Boolean(record.tombstone)).map(([id]) => id),
+    )
+  }
+
+  tombstonedCategoryIds(): Set<string> {
+    return new Set(
+      [...this.categories.entries()].filter(([, record]) => Boolean(record.tombstone)).map(([id]) => id),
+    )
+  }
+
+  operationIds(): string[] { return [...this.appliedOperations.keys()].sort() }
 
   stockStates(): Record<string, EscrowedStockState> {
     return Object.fromEntries([...this.stocks.entries()].map(([productId, stock]) => [productId, stock.stateSnapshot()]))

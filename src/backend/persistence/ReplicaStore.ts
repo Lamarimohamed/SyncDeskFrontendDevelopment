@@ -1,10 +1,12 @@
 import {
   closeSync,
   existsSync,
+  fsyncSync,
   mkdirSync,
   openSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs"
@@ -291,11 +293,26 @@ export class FileReplicaStore {
     return parsed as Record<string, ReplicaRecord>
   }
 
+  fileSizeBytes(): number | null {
+    if (!existsSync(this.filePath)) return 0
+    try {
+      return statSync(this.filePath).size
+    } catch {
+      return null
+    }
+  }
+
   private writeRecords(records: Record<string, ReplicaRecord>): void {
     const temporaryPath = `${this.filePath}.tmp`
 
     try {
-      writeFileSync(temporaryPath, JSON.stringify(records), "utf8")
+      const fd = openSync(temporaryPath, "w")
+      try {
+        writeFileSync(fd, JSON.stringify(records), "utf8")
+        fsyncSync(fd)
+      } finally {
+        closeSync(fd)
+      }
 
       renameSync(temporaryPath, this.filePath)
     } catch (error) {
