@@ -1,3 +1,4 @@
+import { execSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -44,6 +45,8 @@ export interface GcExperimentRecord {
   addTagCount: number
   tombstoneCount: number
   removeVectorSize: number
+  collectedRemoveFrontierSize: number
+  collectedRemoveFrontierBytes: number
   observedSourceCount: number
   virtualTimeMs: number | null
   converged: boolean
@@ -285,6 +288,10 @@ export const runGcExperiment = (
       (sum, set) => sum + utf8Bytes(set.removes),
       0,
     )
+    const collectedRemoveFrontierBytes = metadata.reduce(
+      (sum, set) => sum + utf8Bytes(set.collectedRemoveFrontier ?? {}),
+      0,
+    )
     const metadataSizeBytes = metadata.reduce(
       (sum, set) =>
         sum +
@@ -292,6 +299,7 @@ export const runGcExperiment = (
           adds: set.adds,
           removes: set.removes,
           removeVector: set.removeVector,
+          collectedRemoveFrontier: set.collectedRemoveFrontier ?? {},
           observedRemoveVectors: set.observedRemoveVectors,
         }),
       0,
@@ -335,6 +343,11 @@ export const runGcExperiment = (
         (sum, set) => sum + Object.keys(set.removeVector ?? {}).length,
         0,
       ),
+      collectedRemoveFrontierSize: metadata.reduce(
+        (sum, set) => sum + Object.keys(set.collectedRemoveFrontier ?? {}).length,
+        0,
+      ),
+      collectedRemoveFrontierBytes,
       observedSourceCount: metadata.reduce(
         (sum, set) => sum + Object.keys(set.observedRemoveVectors ?? {}).length,
         0,
@@ -370,6 +383,8 @@ export const runGcExperiment = (
       addTagCount: 0,
       tombstoneCount: 0,
       removeVectorSize: 0,
+      collectedRemoveFrontierSize: 0,
+      collectedRemoveFrontierBytes: 0,
       observedSourceCount: 0,
       virtualTimeMs: null,
       converged: false,
@@ -469,6 +484,17 @@ export const summarizeGcExperiments = (
   }
 }
 
+const resolveGitCommit = (): string => {
+  if (process.env.GIT_COMMIT && process.env.GIT_COMMIT.trim().length > 0) {
+    return process.env.GIT_COMMIT.trim()
+  }
+  try {
+    return execSync("git rev-parse HEAD", { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
+  } catch {
+    return "unknown"
+  }
+}
+
 export const writeGcExperimentArtifacts = (
   directory: string,
   config: GcExperimentConfig,
@@ -487,11 +513,17 @@ export const writeGcExperimentArtifacts = (
     writeFileSync(path, content, { encoding: "utf8", flag: "wx" })
   }
 
+  const rawContent = `${records.map((record) => JSON.stringify(record)).join("\n")}\n`
+  const failedRuns = records.filter((record) => record.failed).length
+  const invariantViolationRuns = records.filter(
+    (record) =>
+      !record.failed &&
+      (!record.converged || record.deletedElementReappeared || record.correctnessViolations > 0),
+  ).length
+  const complete = records.length > 0 && failedRuns === 0 && invariantViolationRuns === 0
+
   write("config.json", `${JSON.stringify(config, null, 2)}\n`)
-  write(
-    "raw.jsonl",
-    `${records.map((record) => JSON.stringify(record)).join("\n")}\n`,
-  )
+  write("raw.jsonl", rawContent)
   write(
     "summary.json",
     `${JSON.stringify(summarizeGcExperiments(records), null, 2)}\n`,
@@ -503,11 +535,20 @@ export const writeGcExperimentArtifacts = (
         artifactSchemaVersion: 1,
         matrixVersion: config.matrixVersion,
         metricSchemaVersion: config.metricSchemaVersion,
+        gitCommit: resolveGitCommit(),
+        environment: {
+          nodeVersion: process.version,
+          platform: process.platform,
+          arch: process.arch,
+        },
         recordCount: records.length,
+        failedRuns,
+        invariantViolationRuns,
         configurationHash: createHash("sha256")
           .update(JSON.stringify(canonicalize(config)))
           .digest("hex"),
-        complete: true,
+        rawSha256: createHash("sha256").update(rawContent).digest("hex"),
+        complete,
       },
       null,
       2,

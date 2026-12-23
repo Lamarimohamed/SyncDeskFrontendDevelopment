@@ -28,6 +28,20 @@ const args = parseArgs(process.argv.slice(2))
 const config = defaultGcExperimentConfig(args.seeds ? { seeds: args.seeds } : {})
 const records = runGcExperimentMatrix(config)
 writeGcExperimentArtifacts(args.out, config, records)
-process.stdout.write(
-  `Wrote ${records.length} GC experiment records to ${args.out}\n`,
+const failures = records.filter(
+  (record) =>
+    record.failed ||
+    !record.converged ||
+    record.deletedElementReappeared ||
+    record.correctnessViolations > 0,
 )
+if (failures.length > 0) {
+  process.stderr.write(
+    `GC experiment failed: ${failures.length}/${records.length} runs failed or violated invariants (artifacts preserved in ${args.out})\n`,
+  )
+  process.exitCode = 1
+} else {
+  process.stdout.write(
+    `Wrote ${records.length} GC experiment records to ${args.out}\n`,
+  )
+}
