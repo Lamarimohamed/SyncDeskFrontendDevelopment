@@ -32,6 +32,7 @@ export const authService = new LocalAuthService({
   persistent: storage,
   session: browserStorage('session'),
   isOnline: () => engine.getSnapshot().connectivity !== 'offline',
+  latencyMs: env.isTest ? 0 : 500,
 })
 
 wireBrowserConnectivity(engine)
