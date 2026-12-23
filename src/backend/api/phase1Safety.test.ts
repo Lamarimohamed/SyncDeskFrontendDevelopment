@@ -151,6 +151,8 @@ describe('Phase 1 safety: F4 chunked offline queue sync', () => {
         entityId: `cat-${i}`,
         entityLabel: `Category ${i}`,
         summary: `Created category ${i}`,
+        crdt: 'LWW Register',
+        discardable: false,
         retailOperation: {
           operationId: `op-cat-${i}`,
           kind: 'category.patch',
@@ -201,6 +203,8 @@ describe('Phase 1 safety: F4 chunked offline queue sync', () => {
       entityId: 'p-bulk',
       entityLabel: 'Bulk Product',
       summary: 'Created bulk product',
+      crdt: 'OR-Set',
+      discardable: false,
       retailOperation: {
         operationId: 'op-p-bulk-create',
         kind: 'product.upsert',
@@ -229,6 +233,8 @@ describe('Phase 1 safety: F4 chunked offline queue sync', () => {
         entityId: 'p-bulk',
         entityLabel: 'Bulk Product',
         summary: `Restock batch ${batch}`,
+        crdt: 'PN-Counter',
+        discardable: false,
         retailOperation: {
           operationId: `op-restock-${batch}`,
           kind: 'inventory.restock',
@@ -290,6 +296,8 @@ describe('Phase 1 safety: F4 chunked offline queue sync', () => {
         entityId: `cat-r-${i}`,
         entityLabel: `Resume Cat ${i}`,
         summary: `Created resume cat ${i}`,
+        crdt: 'LWW Register',
+        discardable: false,
         retailOperation: {
           operationId: `op-resume-${i}`,
           kind: 'category.patch',
