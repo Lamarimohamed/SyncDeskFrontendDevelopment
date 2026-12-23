@@ -159,7 +159,9 @@ export class VersionedRetailRuntime {
   allocateRights(productId: string, replicaId: string, count: number): number {
     const stock = this.stocks.get(productId)
     if (!stock) throw new Error(`Unknown stock product: ${productId}`)
-    const allocated = stock.allocate(replicaId, count)
+    const existing = stock.availableRights(replicaId)
+    const needed = Math.max(0, count - existing)
+    const allocated = needed > 0 ? stock.allocate(replicaId, needed) : 0
     const alloc = stock.stateSnapshot().allocations
     if (alloc && Object.keys(alloc).length > 0) {
       this.stockAllocations[productId] = structuredClone(alloc)
@@ -168,7 +170,7 @@ export class VersionedRetailRuntime {
     if (product && !product.tombstone) {
       product.fields = { ...product.fields, stock: stock.value() }
     }
-    return allocated
+    return Math.min(count, existing + allocated)
   }
 
   clone(): VersionedRetailRuntime {
