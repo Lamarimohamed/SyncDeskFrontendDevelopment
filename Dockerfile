@@ -67,7 +67,7 @@ ENV BACKEND_HOST=0.0.0.0
 ENV BACKEND_PORT=8787
 ENV BACKEND_STORE_PATH=/var/lib/syncdesk/replica.json
 
-RUN mkdir -p /var/lib/syncdesk && chown -R node:node /var/lib/syncdesk /app
+RUN mkdir -p /var/lib/syncdesk /results && chown -R node:node /var/lib/syncdesk /results /app
 
 COPY --chown=node:node package.json ./package.json
 COPY --chown=node:node src/backend ./src/backend

@@ -5,12 +5,12 @@ GIT_COMMIT="${GIT_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo unkno
 export GIT_COMMIT
 
 cleanup() {
-  docker compose down
+  docker compose --profile experiment down -v
 }
 trap cleanup EXIT
 
-docker compose config --quiet
-docker compose build
+docker compose --profile experiment config --quiet
+docker compose --profile experiment build
 docker compose up -d replica-a replica-b replica-c
 
 # Wait for all three replicas to become healthy

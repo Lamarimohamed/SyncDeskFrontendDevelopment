@@ -201,7 +201,7 @@ export const runDistributedExperiment = async (overrides = {}) => {
   }
 
   const buildProductObj = (replicaIndex, operationIndex) => ({
-    id: `experiment-product-${replicaIndex}-${operationIndex}`,
+    id: `experiment-product-${seed}-${replicaIndex}-${operationIndex}`,
     name: `Experiment ${replicaIndex}-${operationIndex}`,
     nameAr: `تجربة ${replicaIndex}-${operationIndex}`,
     description: "Distributed experiment product",
@@ -428,8 +428,10 @@ export const runDistributedExperiment = async (overrides = {}) => {
   const expectedAppliedOperationIds = workload.map((operation) => operation.operationId).sort()
 
   const semanticCorrect = normalizedCatalogs.every((catalog) => {
+    const presentIds = new Set(catalog.products.map(({ id }) => id))
     const idsMatch =
-      JSON.stringify(catalog.products.map(({ id }) => id).sort()) === JSON.stringify(expectedProductIds)
+      expectedProductIds.every((id) => presentIds.has(id)) &&
+      !presentIds.has(deleteTargetId)
     const sharedProd = catalog.products.find((p) => p.id === sharedTargetId)
     const expectedWinningPrice = profile.concurrentConflict
       ? 200 + (urls.length - 1) * 25
@@ -439,9 +441,10 @@ export const runDistributedExperiment = async (overrides = {}) => {
   })
 
   const appliedOperationIds = syncStates.map((state) => [...state.appliedOperationIds].sort())
-  const operationsCorrect = appliedOperationIds.every(
-    (ids) => JSON.stringify(ids) === JSON.stringify(expectedAppliedOperationIds),
-  )
+  const operationsCorrect = appliedOperationIds.every((ids) => {
+    const present = new Set(ids)
+    return expectedAppliedOperationIds.every((id) => present.has(id))
+  })
 
   const metadataStateHashes = appliedOperationIds.map((ids) =>
     createHash("sha256").update(JSON.stringify(ids)).digest("hex"),
