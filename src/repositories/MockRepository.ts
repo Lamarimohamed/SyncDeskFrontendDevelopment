@@ -112,7 +112,11 @@ export class MockRepository implements Repository {
     this.commit()
   }
 
-  hydrateCatalog = (catalog: RetailCatalog, stockStates: Record<string, EscrowedStockState> = {}) =>
+  hydrateCatalog = (
+    catalog: RetailCatalog,
+    stockStates: Record<string, EscrowedStockState> = {},
+    options: { authoritativeEmpty?: boolean; tombstonedProductIds?: readonly string[] } = {},
+  ) =>
     this.write(() => {
       const pendingProductIds = new Set(
         this.engine.getSnapshot().pending
@@ -124,10 +128,22 @@ export class MockRepository implements Repository {
       )
       const remoteProductIds = new Set(catalog.products.map((product) => product.id))
       const remoteCategoryIds = new Set(catalog.categories.map((category) => category.id))
-      const remotelyDeletedProductIds = this.data.products
-        .filter((product) => !pendingProductIds.has(product.id) && !remoteProductIds.has(product.id))
-        .map((product) => product.id)
-      this.data.tombstones = [...new Set([...this.data.tombstones, ...remotelyDeletedProductIds])]
+      const explicitTombstones = (Array.isArray(options.tombstonedProductIds) ? options.tombstonedProductIds : []).filter(
+        (id) => !pendingProductIds.has(id) && !remoteProductIds.has(id),
+      )
+      if (explicitTombstones.length > 0) {
+        this.data.tombstones = [...new Set([...this.data.tombstones, ...explicitTombstones])]
+      }
+
+      // Absence from an empty snapshot is not a delete; only an explicitly authoritative
+      // empty server (e.g. initialized with logged deletions) may clear non-pending local data.
+      if (catalog.products.length === 0 && catalog.categories.length === 0 && !options.authoritativeEmpty) {
+        if (explicitTombstones.length > 0) {
+          const explicitSet = new Set(explicitTombstones)
+          this.data.products = this.data.products.filter((product) => !explicitSet.has(product.id))
+        }
+        return
+      }
 
       this.data.products = [
         ...this.data.products.filter((product) => pendingProductIds.has(product.id) || remoteProductIds.has(product.id)),
@@ -201,6 +217,7 @@ export class MockRepository implements Repository {
   hydrateBootstrap = async (bootstrap: {
     catalog: RetailCatalog
     stockStates: Record<string, EscrowedStockState>
+    tombstonedProductIds?: readonly string[]
     initialization: { catalogState: 'empty' | 'data'; logLength?: number }
   }): Promise<void> => {
     const isUnseededNewServer =
@@ -209,7 +226,13 @@ export class MockRepository implements Repository {
     if (isUnseededNewServer) {
       return
     }
-    await this.hydrateCatalog(bootstrap.catalog, bootstrap.stockStates)
+    const isAuthoritativeEmpty =
+      bootstrap.initialization.catalogState === 'empty' &&
+      (bootstrap.initialization.logLength ?? 0) > 0
+    await this.hydrateCatalog(bootstrap.catalog, bootstrap.stockStates, {
+      authoritativeEmpty: isAuthoritativeEmpty,
+      tombstonedProductIds: bootstrap.tombstonedProductIds,
+    })
   }
 
   /* ----- products ----- */

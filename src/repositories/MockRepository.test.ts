@@ -104,9 +104,13 @@ describe('MockRepository products', () => {
     expect(h.sync.getSnapshot().pending.map((change) => change.entityId)).toEqual(expect.arrayContaining([...pendingIds]))
   })
 
-  it('accepts an empty backend catalog as authoritative when there are no pending edits', async () => {
+  it('preserves local catalog on non-authoritative empty snapshot and clears only when authoritativeEmpty is set', async () => {
     h = createHarness()
+    const beforeCount = (await h.repo.getProducts()).length
     await h.repo.hydrateCatalog({ products: [], categories: [] })
+    expect((await h.repo.getProducts()).length).toBe(beforeCount)
+
+    await h.repo.hydrateCatalog({ products: [], categories: [] }, {}, { authoritativeEmpty: true })
     expect(await h.repo.getProducts()).toEqual([])
     expect(await h.repo.getCategories()).toEqual([])
   })

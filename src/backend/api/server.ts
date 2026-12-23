@@ -341,6 +341,8 @@ export const createBackendServer = (
         },
         catalog,
         stockStates: versionedRuntime.stockStates(),
+        tombstonedProductIds: [...versionedRuntime.tombstonedProductIds()],
+        tombstonedCategoryIds: [...versionedRuntime.tombstonedCategoryIds()],
       })
       return
     }
@@ -385,6 +387,8 @@ export const createBackendServer = (
             },
             catalog,
             stockStates: versionedRuntime.stockStates(),
+            tombstonedProductIds: [...versionedRuntime.tombstonedProductIds()],
+            tombstonedCategoryIds: [...versionedRuntime.tombstonedCategoryIds()],
             allocation: bootstrap.allocations[browserReplicaId] ?? {},
           })
         })

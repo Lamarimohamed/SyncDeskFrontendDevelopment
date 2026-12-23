@@ -3,7 +3,7 @@ import { browserStorage } from '@/lib/storage'
 import { env } from '@/lib/env'
 import { preferencesStore } from '@/state/preferences'
 import { LocalAuthService } from './auth/AuthService'
-import { SyncEngine } from './sync/SyncEngine'
+import { chunkByBatchLimits, SyncEngine } from './sync/SyncEngine'
 import { MockRepository } from '@/repositories/MockRepository'
 import type { Repository } from '@/repositories/Repository'
 import { SyncService } from './syncService'
@@ -49,7 +49,9 @@ export const initializeBackendBootstrap = async (
   if (isUnseededNewServer) {
     const seedOps = targetRepository.getBootstrapSeedOperations()
     if (seedOps.length > 0) {
-      await client.pushVersionedOperations(seedOps)
+      for (const chunk of chunkByBatchLimits(seedOps, (op) => op)) {
+        await client.pushVersionedOperations(chunk)
+      }
       bootstrap = await client.registerReplica(
         targetEngine.replicaId,
         targetRepository.getRequestedStockRights(),

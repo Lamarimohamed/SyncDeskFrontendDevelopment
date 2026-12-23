@@ -4,6 +4,9 @@ import { ReplicaStore } from '../persistence/ReplicaStore'
 import { BackendApiClient, BackendApiError } from '@/services/backendApi'
 import { SyncEngine } from '@/services/sync/SyncEngine'
 import { createMemoryStorage } from '@/lib/storage'
+import { buildSeed } from '@/data/seed'
+import { MockRepository } from '@/repositories/MockRepository'
+import { initializeBackendBootstrap } from '@/services/container'
 
 const waitForSyncIdleOrError = async (engine: SyncEngine, timeoutMs = 5000): Promise<void> => {
   const deadline = Date.now() + timeoutMs
@@ -317,5 +320,117 @@ describe('Phase 1 safety: F4 chunked offline queue sync', () => {
     expect(pushedBatches[1]).toHaveLength(50)
     expect(pushedBatches[2]).toHaveLength(50)
     expect(pushedBatches[2]?.[0]).toBe('op-resume-101')
+  })
+})
+
+describe('Phase 1 safety: F5 first-sync bootstrap & absence != delete', () => {
+  const servers: BackendServer[] = []
+
+  afterEach(async () => {
+    while (servers.length > 0) await servers.pop()!.close()
+  })
+
+  it('F5a: hydrateCatalog against an empty snapshot does not wipe the 11 local seeded products or fabricate tombstones', async () => {
+    const storage = createMemoryStorage()
+    const seed = buildSeed(1)
+    expect(seed.products).toHaveLength(11)
+    const engine = new SyncEngine({
+      storage,
+      replicaId: 'replica-f5a',
+      deviceId: 'dev-f5a',
+      isAutoSyncEnabled: () => false,
+    })
+    const repo = new MockRepository(engine, storage, seed, { latencyMs: 0, now: () => 1 })
+
+    try {
+      await repo.hydrateCatalog({ products: [], categories: [] })
+      const products = await repo.getProducts()
+      const categories = await repo.getCategories()
+      expect(products).toHaveLength(11)
+      expect(categories).toHaveLength(seed.categories.length)
+
+      // Verify no tombstones were fabricated from absence
+      const persistedRaw = storage.getItem('syncdesk.data.v1')
+      const persisted = persistedRaw ? (JSON.parse(persistedRaw) as { tombstones: string[] }) : { tombstones: [] }
+      expect(persisted.tombstones).toEqual([])
+    } finally {
+      engine.dispose()
+    }
+  })
+
+  it('F5b: absence from a non-empty snapshot does not create tombstones; only explicit tombstonedProductIds do', async () => {
+    const storage = createMemoryStorage()
+    const seed = buildSeed(1)
+    const engine = new SyncEngine({
+      storage,
+      replicaId: 'replica-f5b',
+      deviceId: 'dev-f5b',
+      isAutoSyncEnabled: () => false,
+    })
+    const repo = new MockRepository(engine, storage, seed, { latencyMs: 0, now: () => 1 })
+
+    try {
+      await repo.hydrateCatalog(
+        { products: [seed.products[0]], categories: [seed.categories[0]] },
+        {},
+        { tombstonedProductIds: [seed.products[1].id] },
+      )
+      const persistedRaw = storage.getItem('syncdesk.data.v1')
+      const persisted = persistedRaw ? (JSON.parse(persistedRaw) as { tombstones: string[] }) : { tombstones: [] }
+      // Only explicitly tombstoned product is in tombstones, NOT the other 9 absent products
+      expect(persisted.tombstones).toEqual([seed.products[1].id])
+    } finally {
+      engine.dispose()
+    }
+  })
+
+  it('F5c: first client seeds an empty server, receives initial stock rights, and can sell offline without losing catalog', async () => {
+    const server = await startBackendServer({ port: 0, replicaId: 'f5-hub', store: new ReplicaStore() })
+    servers.push(server)
+    const client = new BackendApiClient(`http://127.0.0.1:${server.port}`)
+    const seed = buildSeed(1)
+    const storageA = createMemoryStorage()
+    const engineA = new SyncEngine({
+      storage: storageA,
+      replicaId: 'browser-f5-a',
+      deviceId: 'dev-f5-a',
+      connectMs: 1,
+      syncMs: 1,
+      autoSyncDelayMs: 60_000,
+      isAutoSyncEnabled: () => false,
+      backendClient: client,
+    })
+    const repoA = new MockRepository(engineA, storageA, seed, { latencyMs: 0, now: () => 1 })
+
+    try {
+      await initializeBackendBootstrap(client, engineA, repoA)
+      const productsAfterBootstrap = await repoA.getProducts()
+      expect(productsAfterBootstrap).toHaveLength(11)
+
+      const target = productsAfterBootstrap.find((p) => p.stock >= 5)!
+      const initialStock = target.stock
+
+      // Sell 2 units offline and sync to server
+      engineA.goOffline()
+      await repoA.adjustStock({
+        productId: target.id,
+        type: 'remove',
+        quantity: 2,
+        reason: 'sale',
+        notes: 'F5 bootstrap sale',
+      })
+      engineA.goOnline()
+      await new Promise((resolve) => setTimeout(resolve, 15))
+      engineA.syncNow()
+      await waitForSyncIdleOrError(engineA)
+
+      expect(engineA.getSnapshot().phase).toBe('idle')
+      expect(engineA.getSnapshot().latestStockOutcome).toMatchObject({ status: 'applied' })
+      const serverCatalog = await client.getRetailCatalog()
+      expect(serverCatalog.products).toHaveLength(11)
+      expect(serverCatalog.products.find((p) => p.id === target.id)?.stock).toBe(initialStock - 2)
+    } finally {
+      engineA.dispose()
+    }
   })
 })
