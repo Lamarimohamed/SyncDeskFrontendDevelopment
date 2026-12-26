@@ -40,6 +40,11 @@
 \usepackage{array}
 \usepackage{float}
 \usepackage[labelfont=bf,labelsep=colon,font=small]{caption}
+\usepackage{subcaption}
+\newcommand{\framedimg}[2][width=\linewidth]{%
+  \begingroup\setlength{\fboxsep}{0pt}\setlength{\fboxrule}{0.45pt}%
+  \fcolorbox{codeBorder}{white}{\includegraphics[#1]{#2}}\endgroup%
+}
 \usepackage{enumitem}
 
 % --- Headers & Footers (modeled on BOUROUBI-CHAREF-MASTER2-RSE.pdf) ---
@@ -63,10 +68,10 @@
 % --- Chapter & Section Styling (package loaded before polyglossia/bidi; formats applied after) ---
 \usepackage{titlesec}
 
-% --- Listings for brief TypeScript contract excerpts ---
+% --- Listings for TypeScript, Dockerfile, and shell excerpts ---
 \usepackage{listings}
 \lstdefinelanguage{TypeScript}{
-  keywords={export,interface,type,readonly,string,number,boolean,const,return,if,else},
+  keywords={export,interface,type,readonly,string,number,boolean,const,return,if,else,function,let,for,of,new,Set,Map,Array,null,undefined,as,unknown,true,false,void,throw,Error,satisfies},
   sensitive=true,
   comment=[l]{//},
   morecomment=[s]{/*}{*/},
@@ -78,13 +83,117 @@
   backgroundcolor=\color{codeBg},
   frame=single,
   rulecolor=\color{codeBorder},
-  basicstyle=\ttfamily\footnotesize,
+  basicstyle=\ttfamily\scriptsize,
   keywordstyle=\color{codeKw}\bfseries,
   commentstyle=\color{codeComment}\itshape,
   stringstyle=\color{codeString},
   numbers=left,
   numberstyle=\tiny\color{codeComment},
   numbersep=7pt,
+  columns=fullflexible,
+  keepspaces=true,
+  breaklines=true,
+  showstringspaces=false,
+  tabsize=2,
+  captionpos=b,
+  xleftmargin=12pt,
+  xrightmargin=4pt,
+  aboveskip=10pt,
+  belowskip=8pt
+}
+\lstdefinestyle{shellStyle}{
+  language=bash,
+  backgroundcolor=\color{codeBg},
+  frame=single,
+  rulecolor=\color{codeBorder},
+  basicstyle=\ttfamily\scriptsize,
+  keywordstyle=\color{codeKw}\bfseries,
+  commentstyle=\color{codeComment}\itshape,
+  stringstyle=\color{codeString},
+  morekeywords={docker,tc,qdisc,replace,netem,network,disconnect,connect,exec,ip,awk,FROM,USER,RUN,COPY,EXPOSE,HEALTHCHECK,CMD},
+  numbers=left,
+  numberstyle=\tiny\color{codeComment},
+  numbersep=7pt,
+  columns=fullflexible,
+  keepspaces=true,
+  breaklines=true,
+  showstringspaces=false,
+  tabsize=2,
+  captionpos=b,
+  xleftmargin=12pt,
+  xrightmargin=4pt,
+  aboveskip=10pt,
+  belowskip=8pt
+}
+\lstdefinelanguage{json}{
+  morestring=[b]",
+  morestring=[d]',
+  morecomment=[l]{//},
+  literate=
+    *{:}{{{\color{skikdaSlate}{:}}}}{1}
+     {,}{{{\color{skikdaSlate}{,}}}}{1}
+     {\{}{{{\color{skikdaSlate}{\{}}}}{1}
+     {\}}{{{\color{skikdaSlate}{\}}}}}{1}
+     {[}{{{\color{skikdaSlate}{[}}}}{1}
+     {]}{{{\color{skikdaSlate}{]}}}}{1}
+     {0}{{{\color{barGc}{0}}}}{1}
+     {1}{{{\color{barGc}{1}}}}{1}
+     {2}{{{\color{barGc}{2}}}}{1}
+     {3}{{{\color{barGc}{3}}}}{1}
+     {4}{{{\color{barGc}{4}}}}{1}
+     {5}{{{\color{barGc}{5}}}}{1}
+     {6}{{{\color{barGc}{6}}}}{1}
+     {7}{{{\color{barGc}{7}}}}{1}
+     {8}{{{\color{barGc}{8}}}}{1}
+     {9}{{{\color{barGc}{9}}}}{1},
+  morekeywords={true,false,null},
+  sensitive=true
+}
+\lstdefinestyle{jsonStyle}{
+  language=json,
+  backgroundcolor=\color{codeBg},
+  frame=single,
+  rulecolor=\color{codeBorder},
+  basicstyle=\ttfamily\scriptsize,
+  keywordstyle=\color{codeKw}\bfseries,
+  commentstyle=\color{codeComment}\itshape,
+  stringstyle=\color{codeString},
+  numbers=left,
+  numberstyle=\tiny\color{codeComment},
+  numbersep=7pt,
+  columns=fullflexible,
+  keepspaces=true,
+  breaklines=true,
+  showstringspaces=false,
+  tabsize=2,
+  captionpos=b,
+  xleftmargin=12pt,
+  xrightmargin=4pt,
+  aboveskip=10pt,
+  belowskip=8pt
+}
+\lstdefinelanguage{synclog}{
+  morecomment=[l]{\#},
+  morestring=[b]",
+  keywords={docker,compose,logs,bash,curl,jq,POST,GET,evicted,accepted,true,false,activeMembers,evictedMembers,rejectionReason,fencedStalePackets},
+  morekeywords=[2]{evicted_sender,stale_epoch,behind_collected_frontier},
+  sensitive=true
+}
+\lstdefinestyle{logStyle}{
+  language=synclog,
+  backgroundcolor=\color{codeBg},
+  frame=single,
+  rulecolor=\color{codeBorder},
+  basicstyle=\ttfamily\scriptsize,
+  keywordstyle=\color{codeKw}\bfseries,
+  keywordstyle=[2]\color{skikdaAccent}\bfseries,
+  commentstyle=\color{codeComment}\itshape,
+  stringstyle=\color{codeString},
+  numbers=left,
+  numberstyle=\tiny\color{codeComment},
+  numbersep=7pt,
+  columns=fullflexible,
+  keepspaces=true,
   breaklines=true,
   showstringspaces=false,
   tabsize=2,
@@ -98,7 +207,7 @@
 
 % --- Diagrams & Plots ---
 \usepackage{tikz}
-\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds,calc}
 \usepackage{pgfplots}
 \pgfplotsset{compat=1.16}
 
@@ -141,7 +250,11 @@
   \IfFontExistsTF{Andalus}{%
     \newfontfamily\coverarabicfont[Script=Arabic,Scale=1.15,AutoFakeBold=1.8]{Andalus}%
   }{%
-    \newfontfamily\coverarabicfont[Script=Arabic,Scale=1.12]{Amiri}%
+    \IfFileExists{assets/fonts/ae_Tholoth.ttf}{%
+      \newfontfamily\coverarabicfont[Path=assets/fonts/,Script=Arabic,Scale=0.92,AutoFakeBold=1.1]{ae_Tholoth.ttf}%
+    }{%
+      \newfontfamily\coverarabicfont[Script=Arabic,Scale=1.12]{Amiri}%
+    }%
   }%
 }
 
@@ -157,19 +270,33 @@
   [\clearpage]
 \titlespacing*{\chapter}{0pt}{0pt}{0pt}
 
+\newsavebox{\skikdaTitleBox}
+\newlength{\skikdaTitleWidth}
+\newcommand{\skikdaNumberlessTitle}[1]{%
+  \sbox{\skikdaTitleBox}{\fontsize{22}{26}\selectfont\bfseries\color{skikdaSlate}#1}%
+  \ifdim\wd\skikdaTitleBox>\textwidth
+    \setlength{\skikdaTitleWidth}{\textwidth}%
+    \vbox{\hsize=\textwidth\centering\fontsize{22}{26}\selectfont\bfseries\color{skikdaSlate}#1\par\nointerlineskip\vskip 5pt\hbox to \textwidth{\hfil{\color{skikdaAccent}\vrule width \skikdaTitleWidth height 1.8pt}\hfil}}%
+  \else
+    \setlength{\skikdaTitleWidth}{\wd\skikdaTitleBox}%
+    \vbox{\offinterlineskip\hbox{\vphantom{g}\usebox{\skikdaTitleBox}}\vskip 3.5pt\hbox{{\color{skikdaAccent}\vrule width \skikdaTitleWidth height 1.8pt}}}%
+  \fi
+}
+
 \titleformat{name=\chapter,numberless}[block]
-  {\setstretch{1.0}\setlength{\parskip}{0pt}\normalfont\centering\bfseries\color{skikdaSlate}}
+  {\normalfont\centering\bfseries\color{skikdaSlate}}
   {}
   {0pt}
-  {\fontsize{22}{24}\selectfont}
-  [\vspace{-14pt}{\makebox[\textwidth][c]{\makebox[0.45\textwidth][s]{\color{skikdaAccent}\titlerule[1.6pt]}}}]
-\titlespacing*{name=\chapter,numberless}{0pt}{-10pt}{20pt}
+  {\skikdaNumberlessTitle}
+\titlespacing*{name=\chapter,numberless}{0pt}{-10pt}{22pt}
 
 \titleformat{\section}{\normalfont\Large\bfseries}{\thesection}{0.8em}{}
 \titleformat{\subsection}{\normalfont\large\bfseries}{\thesubsection}{0.7em}{}
 \titleformat{\subsubsection}{\normalfont\normalsize\bfseries}{\thesubsubsection}{0.6em}{}
 
-% --- Paragraph Layout ---
+% --- Paragraph Layout & Detailed ToC Depth ---
+\setcounter{secnumdepth}{3}
+\setcounter{tocdepth}{3}
 \setlength{\parindent}{1.2em}
 \setlength{\parskip}{4pt}
 \sloppy

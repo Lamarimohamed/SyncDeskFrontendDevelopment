@@ -34,5 +34,5 @@ latexmk -xelatex -interaction=nonstopmode -halt-on-error main.tex
 ## Notes Before Final Defense Submission
 
 - `frontmatter/01_cover.tex` follows the clean official Skikda cover template (no placeholder jury rows); add a jury block only if required for final defense printing.
-- To render the cover page's two Arabic sentences in authentic Windows **Andalus** on Overleaf, copy `C:\Windows\Fonts\andlso.ttf` into `assets/fonts/andlso.ttf` inside your Overleaf project and click **Recompile** (`main.tex` auto-detects it and otherwise falls back cleanly to `Amiri`).
+- The cover page's two Arabic sentences default to the bundled open-source calligraphic font `assets/fonts/ae_Tholoth.ttf` (GPL Arabeyes). To render byte-identical Microsoft Windows **Andalus** in Overleaf, upload `C:\Windows\Fonts\andlso.ttf` to `assets/fonts/andlso.ttf` and click **Recompile** (`main.tex` prioritizes it automatically).
 - Re-run Chapter 5 tables/plots after executing the final supervisor-approved $N = 30$ native `sch_netem` benchmark matrix (and optional Yjs/Automerge baselines).

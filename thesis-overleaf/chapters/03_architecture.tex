@@ -21,7 +21,10 @@ The companion retail demonstrator in the repository also enforces non-negative i
 \section{Hybrid Synchronization Architecture}
 \label{sec:hybrid-arch}
 
-The protocol operates across a two-tier \emph{Hybrid WAN/LAN topology} consisting of one central cloud hub (\texttt{cloud-manager}) and multiple co-located store replicas (\texttt{staff-replica-1}, \dots, \texttt{staff-replica-n}). Figure~\ref{fig:hybrid-arch} illustrates both communication planes.
+\subsection{Two-Tier Cloud-Manager and Staff-Replica Topology}
+\label{subsec:hybrid-topology}
+
+The protocol operates across a two-tier \emph{Hybrid WAN/LAN topology} consisting of one central cloud hub (\texttt{cloud-manager}) and multiple co-located store replicas (\texttt{staff-replica-1}, \dots, \texttt{staff-replica-n}). The cloud tier runs as an always-reachable back-office node attached on the data plane solely to the wide-area bridge (\texttt{syncdesk\_wan}, \texttt{172.28.10.0/24}). Each store terminal is dual-homed across both \texttt{syncdesk\_wan} and a private local-area bridge (\texttt{syncdesk\_lan}, \texttt{172.28.20.0/24}) from which \texttt{cloud-manager} is excluded. Figure~\ref{fig:hybrid-arch} illustrates both communication planes.
 
 \begin{figure}[htbp]
 \centering
@@ -55,7 +58,179 @@ The protocol operates across a two-tier \emph{Hybrid WAN/LAN topology} consistin
 \label{fig:hybrid-arch}
 \end{figure}
 
-Each replica maintains a \emph{per-neighbor delta-group buffer} $\Delta_{i \to j}$ keyed by active peer $j \in M_i \setminus \{i\}$. Local mutations generated at replica $i$ join into $\Delta_{i \to j}$ for every peer $j$, and accepted remote mutations from sender $s$ forward transitively into $\Delta_{i \to j}$ for every $j \neq s$. Separating buffers by destination solves a subtle hybrid-topology failure mode: if \texttt{staff-replica-1} exchanges updates with \texttt{staff-replica-2} over \texttt{syncdesk\_lan} during a WAN blackout, clearing $\Delta_{1 \to 2}$ does not discard $\Delta_{1 \to \text{cloud}}$. Once WAN connectivity resumes, the store replicas flush their coalesced delta-groups $\Delta_{i \to \text{cloud}}$ to \texttt{cloud-manager} in a single HTTP \texttt{POST} per neighbor.
+Figure~\ref{fig:placeholder-topology} presents the complete three-bridge deployment diagram showing host loopback control ports, Docker virtual Ethernet pairs (\texttt{veth}), persistent volumes, and static IPv4 assignments.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.96\textwidth]{assets/screenshots/01_network_topology.png}
+\caption[Hybrid WAN/LAN network topology diagram.]{High-resolution Hybrid WAN/LAN network topology diagram illustrating the host control bridge (\texttt{syncdesk\_mgmt}), wide-area bridge (\texttt{syncdesk\_wan}), store-local bridge (\texttt{syncdesk\_lan}), static IPAM addresses, and container \texttt{veth} interfaces.}
+\label{fig:placeholder-topology}
+\end{figure}
+
+\subsection{Per-Neighbor Delta-Group Buffering and Transitive Forwarding}
+\label{subsec:delta-buffering}
+
+In \texttt{benchmarks/replica-node-server.ts}, each daemon maintains a \emph{per-neighbor delta-group map} \texttt{pendingDeltasByPeer} (\texttt{Map<ReplicaId, DeltaOrSetState>}) keyed by active peer $j \in M_i \setminus \{i\}$. Whenever a replica executes a local mutation via \texttt{POST /v1/crdt/mutate}, produces an epoch-control fragment via \texttt{POST /v1/crdt/evict}, or accepts a non-empty remote delta via \texttt{POST /v1/crdt/sync-delta} or a reply payload, the helper function \texttt{enqueueDeltaForPeers(delta, excludeReplicaId)} joins the incoming fragment into $\Delta_{i \to j}$ using \texttt{joinDeltas} for every active member $j \notin \{i, \text{sender}\}$.
+
+Separating outbound buffers by destination avoids a hybrid-topology race: if \texttt{staff-replica-1} exchanges updates with \texttt{staff-replica-2} over \texttt{syncdesk\_lan} during a WAN blackout, clearing \texttt{pendingDeltasByPeer.delete("staff-replica-2")} leaves the coalesced buffer \texttt{pendingDeltasByPeer.get("cloud-manager")} intact. When WAN connectivity returns, store replicas flush $\Delta_{i \to \text{cloud}}$ to \texttt{cloud-manager} in one HTTP \texttt{POST} per neighbor. Every evicted identifier present in $E_i$ is immediately purged from \texttt{pendingDeltasByPeer} so evicted terminals never accumulate queued outbound payloads.
+
+To prevent stale HTTP/1.1 keep-alive TCP sockets from masking container bridge disconnections inside Linux namespaces, \texttt{POST /v1/crdt/peer-push} sets \texttt{connection: "close"} on every outbound \texttt{fetch()} request alongside an explicit \texttt{AbortSignal.timeout(4\_000)} bound. Without disabling socket pooling, an already-established idle connection can remain open briefly after a \texttt{docker network disconnect} call or delay detection of link loss until TCP retransmission timeouts expire.
+
+Figure~\ref{fig:sync-sequence-diagram} traces the end-to-end offline-first execution flow across a local retail client, \texttt{staff-replica-1}, and \texttt{cloud-manager}, from disconnected edits and per-neighbor delta-group buffering through wide-area reconnection, causal-stability garbage collection, and acknowledgement cleanup.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  x=1cm, y=1cm,
+  lifelinebox/.style={
+    draw=skikdaSlate, line width=0.85pt, rounded corners=3pt,
+    align=center, font=\scriptsize, inner sep=4pt,
+    minimum height=0.95cm, fill=blue!5
+  },
+  staffhead/.style={lifelinebox, minimum width=3.1cm, fill=gray!8},
+  cloudhead/.style={lifelinebox, minimum width=3.1cm, fill=blue!7},
+  clienthead/.style={lifelinebox, minimum width=2.7cm, fill=gray!5},
+  msg/.style={-{Latex[length=2mm,width=1.4mm]}, line width=0.75pt, color=skikdaSlate},
+  ret/.style={-{Latex[length=2mm,width=1.4mm]}, line width=0.75pt, dashed, color=barGc},
+  selfcall/.style={-{Latex[length=1.8mm,width=1.3mm]}, line width=0.7pt, color=skikdaSlate},
+  act/.style={draw=skikdaSlate!90, line width=0.55pt, fill=white},
+  fraglbl/.style={
+    font=\scriptsize\bfseries, inner xsep=4pt, inner ysep=2pt,
+    anchor=north west
+  }
+]
+  % Lifeline coordinates (total frame width: -1.55 to 14.15 = 15.70 cm < 16 cm textwidth)
+  \def\xC{0.0}
+  \def\xS{4.7}
+  \def\xM{9.7}
+  \def\yTop{0.0}
+  \def\yBot{-12.85}
+
+  % Combined fragment backgrounds (drawn first)
+  \fill[red!2] (-1.55, -0.95) rectangle (14.15, -5.85);
+  \draw[skikdaAccent!75, line width=0.75pt] (-1.55, -0.95) rectangle (14.15, -5.85);
+
+  \fill[blue!2] (-1.55, -6.95) rectangle (14.15, -12.10);
+  \draw[barGc!75, line width=0.75pt] (-1.55, -6.95) rectangle (14.15, -12.10);
+
+  % Top and bottom lifeline boxes
+  \node[clienthead] (Ctop) at (\xC, \yTop) {\textbf{Retail Client}\\POS / Local UI};
+  \node[staffhead]  (Stop) at (\xS, \yTop) {\textbf{\texttt{staff-replica-1}}\\$\delta$-OR-Set + $\Delta_{1\to\mathrm{cloud}}$};
+  \node[cloudhead]  (Mtop) at (\xM, \yTop) {\textbf{\texttt{cloud-manager}}\\WAN Hub + Causal GC};
+
+  \node[clienthead] (Cbot) at (\xC, \yBot) {\textbf{Retail Client}\\POS / Local UI};
+  \node[staffhead]  (Sbot) at (\xS, \yBot) {\textbf{\texttt{staff-replica-1}}\\$\delta$-OR-Set + $\Delta_{1\to\mathrm{cloud}}$};
+  \node[cloudhead]  (Mbot) at (\xM, \yBot) {\textbf{\texttt{cloud-manager}}\\WAN Hub + Causal GC};
+
+  % Vertical dashed lifelines
+  \draw[dashed, color=skikdaSlate!55, line width=0.6pt] (Ctop.south) -- (Cbot.north);
+  \draw[dashed, color=skikdaSlate!55, line width=0.6pt] (Stop.south) -- (Sbot.north);
+  \draw[dashed, color=skikdaSlate!55, line width=0.6pt] (Mtop.south) -- (Mbot.north);
+
+  % Fragment 1 tab (UML pentagon)
+  \fill[skikdaAccent!14] (-1.55, -0.95) -- (5.55, -0.95) -- (5.55, -1.30) -- (5.30, -1.48) -- (-1.55, -1.48) -- cycle;
+  \draw[skikdaAccent!75, line width=0.65pt] (-1.55, -1.48) -- (5.30, -1.48) -- (5.55, -1.30) -- (5.55, -0.95);
+  \node[fraglbl, text=skikdaAccent!90!black] at (-1.45, -1.03) {loop \normalfont\scriptsize[\textit{Offline Partition --- \texttt{syncdesk\_wan} detached}]};
+
+  % Fragment 1 activation bar
+  \draw[act, fill=red!6] (\xS-0.11, -1.95) rectangle (\xS+0.11, -5.30);
+
+  % Step 1: Client -> staff-replica-1
+  \draw[msg] (\xC, -2.10) -- (\xS-0.11, -2.10)
+    node[midway, above=1.5pt, font=\scriptsize, align=center] {1.\ \texttt{add(sku-001), add(sku-002), remove(sku-001)}};
+
+  % Step 2: staff-replica-1 self-call
+  \draw[selfcall] (\xS+0.11, -2.65) -- (\xS+0.78, -2.65) -- (\xS+0.78, -3.15) -- (\xS+0.11, -3.15);
+  \node[right, font=\scriptsize, align=left, text width=3.8cm] at (\xS+0.88, -2.90)
+    {2.\ Apply on $(V_1, A_1, R_1)$\\and emit delta fragment $\delta$};
+
+  % Step 3: staff-replica-1 self-call
+  \draw[selfcall] (\xS+0.11, -3.65) -- (\xS+0.78, -3.65) -- (\xS+0.78, -4.15) -- (\xS+0.11, -4.15);
+  \node[right, font=\scriptsize, align=left, text width=3.9cm] at (\xS+0.88, -3.90)
+    {3.\ Buffer via \texttt{joinDeltas()} into\\\texttt{pendingDeltasByPeer[cloud]}};
+
+  % Step 4: staff-replica-1 -> Client (local ACK)
+  \draw[ret] (\xS-0.11, -5.00) -- (\xC, -5.00)
+    node[midway, above=1.5pt, font=\scriptsize] {4.\ Immediate local ACK (0\,ms WAN wait)};
+
+  % UML folded note over cloud-manager lifeline during partition
+  \fill[yellow!10] (9.55, -2.20) -- (13.65, -2.20) -- (13.90, -2.45) -- (13.90, -3.35) -- (9.55, -3.35) -- cycle;
+  \draw[skikdaSlate!70, line width=0.55pt] (9.55, -2.20) -- (13.65, -2.20) -- (13.90, -2.45) -- (13.90, -3.35) -- (9.55, -3.35) -- cycle;
+  \draw[skikdaSlate!70, line width=0.55pt] (13.65, -2.20) -- (13.65, -2.45) -- (13.90, -2.45);
+  \node[font=\scriptsize, align=center, text width=3.9cm, text=skikdaSlate] at (11.68, -2.78)
+    {WAN cut (\texttt{172.28.10.0/24});\\store LAN gossip active};
+
+  % Reconnection banner
+  \fill[barGc!11] (-1.55, -6.12) rectangle (14.15, -6.68);
+  \draw[barGc, dashed, line width=0.8pt] (-1.55, -6.12) -- (14.15, -6.12);
+  \draw[barGc, dashed, line width=0.8pt] (-1.55, -6.68) -- (14.15, -6.68);
+  \node[font=\scriptsize\bfseries, text=barGc!90!black] at (6.30, -6.40)
+    {Network Reconnection --- \texttt{syncdesk\_wan} (\texttt{172.28.10.0/24}) Restored};
+
+  % Fragment 2 tab (UML pentagon)
+  \fill[barGc!14] (-1.55, -6.95) -- (4.30, -6.95) -- (4.30, -7.30) -- (4.05, -7.48) -- (-1.55, -7.48) -- cycle;
+  \draw[barGc!75, line width=0.65pt] (-1.55, -7.48) -- (4.05, -7.48) -- (4.30, -7.30) -- (4.30, -6.95);
+  \node[fraglbl, text=barGc!90!black] at (-1.45, -7.03) {seq \normalfont\scriptsize[\textit{Online Delta Sync \& Causal GC}]};
+
+  % Fragment 2 activation bars
+  \draw[act, fill=blue!6] (\xS-0.11, -7.85) rectangle (\xS+0.11, -11.75);
+  \draw[act, fill=blue!9] (\xM-0.11, -7.90) rectangle (\xM+0.11, -10.72);
+
+  % Step 5: staff-replica-1 -> cloud-manager
+  \draw[msg] (\xS+0.11, -8.08) -- (\xM-0.11, -8.08)
+    node[midway, above=1.5pt, font=\scriptsize, align=center] {5.\ \texttt{POST /v1/crdt/sync-delta}\\(\texttt{senderReplicaId}, $\delta = \Delta_{1\to\mathrm{cloud}}$)};
+
+  % Step 6: cloud-manager self-call (mergeDelta)
+  \draw[selfcall] (\xM+0.11, -8.40) -- (\xM+0.68, -8.40) -- (\xM+0.68, -8.90) -- (\xM+0.11, -8.90);
+  \node[right, font=\scriptsize, align=left, text width=3.45cm] at (\xM+0.78, -8.65)
+    {6.\ \texttt{mergeDelta()}: check\\$E, \varepsilon, F$; join $A, R, O$};
+
+  % Step 7: cloud-manager self-call (collectGarbage)
+  \draw[selfcall] (\xM+0.11, -9.45) -- (\xM+0.68, -9.45) -- (\xM+0.68, -9.95) -- (\xM+0.11, -9.95);
+  \node[right, font=\scriptsize, align=left, text width=3.45cm] at (\xM+0.78, -9.70)
+    {7.\ \texttt{collectGarbage()}:\\purge $R \to 2$\,B; update $F_{\mathrm{cloud}}$};
+
+  % Step 8: cloud-manager -> staff-replica-1 (200 OK ACK)
+  \draw[ret] (\xM-0.11, -10.55) -- (\xS+0.11, -10.55)
+    node[midway, above=1.5pt, font=\scriptsize, align=center] {8.\ \texttt{200 OK} ACK\\(\texttt{accepted: true}, \texttt{replyDelta}, $V_{\mathrm{cloud}}$)};
+
+  % Step 9: staff-replica-1 self-call (merge reply & flush)
+  \draw[selfcall] (\xS+0.11, -10.98) -- (\xS+0.78, -10.98) -- (\xS+0.78, -11.48) -- (\xS+0.11, -11.48);
+  \node[right, font=\scriptsize, align=left, text width=4.3cm] at (\xS+0.88, -11.23)
+    {9.\ \texttt{mergeDelta(replyDelta)} \& flush\\\texttt{pendingDeltasByPeer[cloud]}};
+\end{tikzpicture}
+\caption[Offline-first delta-buffering and reconnection sequence diagram.]{UML sequence diagram of the offline-first synchronization lifecycle: local mutations execute and buffer inside \texttt{pendingDeltasByPeer[cloud]} during a \texttt{syncdesk\_wan} partition (Steps~1--4), then synchronize via \texttt{POST /v1/crdt/sync-delta} with admission-guarded \texttt{mergeDelta()}, causal-stability \texttt{collectGarbage()}, and piggybacked acknowledgement cleanup upon reconnection (Steps~5--9).}
+\label{fig:sync-sequence-diagram}
+\end{figure}
+
+\subsection{HTTP Control and Synchronization API Contract}
+\label{subsec:http-api}
+
+Table~\ref{tab:http-api} documents all nine HTTP/1.1 JSON routes exposed by \texttt{benchmarks/replica-node-server.ts} on internal port \texttt{8787}. Out-of-band orchestration commands arrive over \texttt{syncdesk\_mgmt}, while data-plane synchronization traffic traverses \texttt{syncdesk\_wan} or \texttt{syncdesk\_lan}.
+
+\begin{table}[htbp]
+\centering
+\caption{HTTP control-plane and data-plane endpoints exposed by \texttt{benchmarks/replica-node-server.ts} (port \texttt{8787}).}
+\label{tab:http-api}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.22}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{1.2cm}>{\raggedright\arraybackslash}p{3.45cm}>{\raggedright\arraybackslash}p{1.75cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Method} & \textbf{Route} & \textbf{Plane} & \textbf{Function and Key Fields} \\
+\midrule
+\texttt{GET}  & \texttt{/health} & Control & Container liveness probe returning \texttt{replicaId}, \texttt{role}, \texttt{engine}, \texttt{epoch}, and \texttt{uptimeMs}. \\
+\texttt{GET}  & \texttt{/v1/crdt/state} & Control & Exports full telemetry snapshot: visible SHA-256 hash, component byte sizes, dot/tombstone counts, V8 heap stats, and wire counters. \\
+\texttt{POST} & \texttt{/v1/crdt/reset} & Control & Reinitializes engine mode, \texttt{initialMembers}, deterministic LCG \texttt{seed}, \texttt{pendingDeltasByPeer}, and baseline heap/byte counters between trials. \\
+\texttt{POST} & \texttt{/v1/crdt/impairment} & Control & Configures HTTP-fallback \texttt{delayMs}, \texttt{jitterMs}, \texttt{dropRate}, and \texttt{isolatedPeers} when host kernel lacks \texttt{sch\_netem}. \\
+\texttt{POST} & \texttt{/v1/crdt/mutate} & Control & Applies one or batched local \texttt{add}/\texttt{remove} operations and enqueues resulting non-bottom deltas across active peers. \\
+\texttt{POST} & \texttt{/v1/crdt/gc} & Control & Executes \texttt{collectGarbage} (when engine is \texttt{delta-orset-gc}), accumulates purged counts, and returns evaluated/collected frontiers. \\
+\texttt{POST} & \texttt{/v1/crdt/evict} & Control & Calls \texttt{epochEvict} for \texttt{targetReplicaId}, clears its peer buffer, and enqueues the epoch-control delta $\delta_{\mathrm{epoch}}$ for surviving peers. \\
+\texttt{POST} & \texttt{/v1/crdt/sync-delta} & Data & Receives inbound delta or LWW envelope, applies frontier/epoch guards via \texttt{mergeDelta}, forwards transitively, and returns piggybacked \texttt{replyDelta}. \\
+\texttt{POST} & \texttt{/v1/crdt/peer-push} & Data & Flushes per-peer delta-groups (or full state for \texttt{cvrdt-orset-full}) to \texttt{targets} with \texttt{connection: "close"} and updates sender state from replies. \\
+\bottomrule
+\end{tabularx}
+\end{table}
 
 \section{Delta-State Observed-Remove Set Design}
 \label{sec:delta-orset-formalism}
@@ -271,10 +446,98 @@ Under Equation~\eqref{eq:stable-frontier}, a single permanently crashed or decom
 
 When administrative policy or lease expiration triggers $\textsc{epoch\_evict}(\mathcal{S}_i, k)$ for a non-local member $k \in M_i$, replica $i$ increments $\varepsilon_i$, transfers $k$ from $M_i$ to the durable eviction set $E_i$, removes row $O_i(k, \cdot)$ so $k$ no longer bounds $\min_{m \in M_i} O_i(m, r)$, and emits an epoch-control delta $\delta_{\mathrm{epoch}}$. Surviving replicas adopting $\varepsilon_i$ fence all late packets from $k$ or prior epochs via Line~3 of Algorithm~\ref{alg:merge-delta}. If the physical device hosting $k$ later returns online, it cannot merge stale state under identity $k$; it must discard its fenced identity, bootstrap a fresh snapshot at epoch $\ge \varepsilon_i$, and rejoin under a newly minted identifier $k' \notin M_i \cup E_i$.
 
-\section{System Implementation}
+\section{Development Environment and Engineering Toolchain}
+\label{sec:dev-environment}
+
+\subsection{Hardware and Container Host Environment}
+\label{subsec:dev-hardware}
+
+All engineering checks, unit property tests, multi-container builds, and preliminary Docker Compose validation trials ran on a single dedicated Linux virtual machine. Table~\ref{tab:dev-hardware} records the exact verified host specifications collected at execution time.
+
+\begin{table}[htbp]
+\centering
+\caption{Verified host hardware, operating system, and kernel environment used for implementation and validation.}
+\label{tab:dev-hardware}
+\footnotesize
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.4cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Component} & \textbf{Verified Specification} \\
+\midrule
+Operating System & Ubuntu 24.04 LTS (\texttt{x86\_64 GNU/Linux}) \\
+Linux Kernel & \texttt{6.18.65} (\texttt{CONFIG\_NET\_SCH\_NETEM} absent in sandbox kernel) \\
+Processor & 4 virtual CPU cores (\texttt{x86\_64}) \\
+System Memory & 15\,GiB RAM (shared across host runner and 4 replica containers) \\
+Container Networking & Linux bridge driver with static IPAM (\texttt{172.28.10.0/24}, \texttt{172.28.20.0/24}, \texttt{172.28.30.0/24}) \\
+Native \texttt{tc netem} Requirement & Dedicated Linux host kernel exposing \texttt{sch\_netem} (\texttt{CAP\_NET\_ADMIN} enabled per container) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Because the sandbox kernel omits \texttt{sch\_netem}, Chapter~\ref{chap:methodology} explains how \texttt{benchmarks/netem-faults.sh probe} detects missing kernel shaping support automatically and records exact fault-mechanism provenance in every generated CSV and JSON log.
+
+\subsection{Programming Languages, Runtimes, and Tools}
+\label{subsec:dev-toolchain}
+
+Table~\ref{tab:dev-toolchain} lists every language, runtime, package manager, testing framework, network tool, and typesetting dependency installed for SyncDesk development and evaluation.
+
+\begin{table}[htbp]
+\centering
+\caption{Verified programming languages, runtime versions, and engineering tools.}
+\label{tab:dev-toolchain}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.4cm}>{\raggedright\arraybackslash}p{2.95cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Tool / Package} & \textbf{Version / Flag} & \textbf{Role in Project} \\
+\midrule
+Node.js & \texttt{v22.23.5} & Backend daemon and benchmark runner executed natively via \texttt{--experimental-transform-types} and custom \texttt{ts-loader.mjs}. \\
+TypeScript (\texttt{tsc}) & \texttt{5.9.3} (decl.\ \texttt{\^{}5.7.0}) & Strict static type checking (\texttt{npm run typecheck}) enforcing immutable CRDT state contracts. \\
+\texttt{npm} / \texttt{pnpm} & \texttt{12.2.2} / \texttt{12.21.0} & Package script orchestration and dependency management. \\
+Docker Engine & \texttt{29.10.0} (\texttt{fdd4b8e}) & Container image builds, \texttt{CAP\_NET\_ADMIN} isolation, and bridge disconnect/reconnect cuts. \\
+Docker Compose & \texttt{v5.8.0} & Four-node benchmark topology orchestration (\texttt{profiles: ["benchmark"]}). \\
+\texttt{iproute2} / \texttt{tc netem} & Debian container pkg & In-kernel delay, jitter, loss, duplication, and packet reordering on \texttt{syncdesk\_wan} and \texttt{syncdesk\_lan}. \\
+Vitest & \texttt{\^{}5.0.3} & Unit, distributed convergence, and randomized property-based CRDT test suites. \\
+React / Vite / Tailwind & \texttt{\^{}19.0} / \texttt{\^{}8.0} / \texttt{\^{}4.0} & Companion retail demonstrator progressive web application. \\
+\texttt{oxfmt} & \texttt{\^{}0.2.0} & Source code formatter (\texttt{npm run format}). \\
+XeLaTeX / TikZ / PGFPlots & TeX Live (Overleaf) & Multilingual thesis compilation, architectural schematics, and vector result plots. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Figure~\ref{fig:placeholder-vscode-terminal} shows the developer workspace in Visual Studio Code with the repository module layout (\texttt{src/backend}, \texttt{src/domain}, \texttt{src/pwa}, \texttt{src/repositories}, and \texttt{src/services}), the domain validation file \texttt{src/domain/rules.ts}, and an integrated PowerShell terminal verifying the running local HTTP listener at \texttt{http://127.0.0.1:8443}.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.96\textwidth]{assets/screenshots/02_vscode_workspace.png}
+\caption[VS Code workspace and local HTTP server verification terminal.]{Visual Studio Code workspace displaying the SyncDesk repository hierarchy (\texttt{src/backend/}, \texttt{src/domain/}, \texttt{src/pwa/}, \texttt{src/repositories/}, and \texttt{src/services/}), \texttt{src/domain/rules.ts}, and the integrated terminal reaching the local server on \texttt{http://127.0.0.1:8443}.}
+\label{fig:placeholder-vscode-terminal}
+\end{figure}
+
+For containerized execution of the client-server demonstrator stack, Docker Desktop inspects both the service definition and the runtime stdout streams. Figure~\ref{fig:dev-docker-compose} shows the \texttt{docker-compose.yml} specification for the \texttt{backend} service (exposing port \texttt{8787}, polling \texttt{/health}, mounting persistent storage at \texttt{/var/lib/syncdesk}, and attaching to the \texttt{syncdesk} bridge network). Figure~\ref{fig:dev-stack-ports} captures the concurrent startup logs confirming that Node.js executes native TypeScript stripping with \texttt{ts-loader.mjs} on \texttt{http://0.0.0.0:8787} while the frontend container listens on \texttt{http://0.0.0.0:8443}.
+
+\begin{figure}[htbp]
+\centering
+\framedimg[width=0.94\textwidth]{assets/screenshots/12_docker_compose_viewer.png}
+\caption[Docker Desktop Compose configuration viewer for \texttt{docker-compose.yml}.]{Docker Desktop Compose viewer showing the \texttt{backend} service definition in \texttt{docker-compose.yml}: port binding \texttt{8787}, \texttt{/health} readiness check, persistent volume mount \texttt{/var/lib/syncdesk}, and the \texttt{syncdesk} bridge network.}
+\label{fig:dev-docker-compose}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\framedimg[width=0.94\textwidth]{assets/screenshots/13_docker_stack_ports.png}
+\caption[Docker Compose runtime startup logs for backend and frontend ports.]{Docker Desktop container logs confirming live startup of both demonstrator services: the backend HTTP API listening on \texttt{http://0.0.0.0:8787} with native Node.js TypeScript stripping (\texttt{ts-loader.mjs}), and the frontend PWA server listening on \texttt{http://0.0.0.0:8443}.}
+\label{fig:dev-stack-ports}
+\end{figure}
+
+\section{Functional Implementation of the Core CRDT Engine}
 \label{sec:sys-implementation}
 
-We implemented the formal specification in strict TypeScript executed natively on Node.js~22 using pure immutable state transitions, preventing hidden mutation aliasing across concurrent requests. Table~\ref{tab:impl-mapping} maps each mathematical component to its repository module.
+\subsection{Module Decomposition and Pure Functional Contract}
+\label{subsec:module-decomp}
+
+We implemented the formal specification in strict TypeScript executed natively on Node.js~22 using pure immutable state transitions, preventing hidden mutation aliasing across concurrent HTTP requests. Table~\ref{tab:impl-mapping} maps each mathematical component to its repository module.
 
 \begin{table}[htbp]
 \centering
@@ -313,3 +576,636 @@ export interface DeltaOrSetContract<T extends string = string> {
   ): EpochEvictionOutcome<T>
 }
 \end{lstlisting}
+
+\subsection{Local Delta Mutators: \texorpdfstring{\texttt{add}}{add} and \texorpdfstring{\texttt{remove}}{remove}}
+\label{subsec:impl-mutators}
+
+Listings~\ref{lst:impl-add} and~\ref{lst:impl-remove} reproduce the \texttt{add} and \texttt{remove} methods of \texttt{DeltaOrSetEngine} from \texttt{src/backend/crdt/orSet.ts} (lines~984--1144). Both methods validate that \texttt{localReplicaId} belongs to \texttt{activeMembers} (throwing immediately if evicted), compute \texttt{nextCounter} strictly above both \texttt{versionVector} and \texttt{collectedFrontier} to avoid dot reuse after compaction, clone affected maps without mutating the input state, and emit an outbound delta with an empty \texttt{observedVectors} map so peer matrices stay strictly local.
+
+\begin{lstlisting}[style=tsStyle,caption={Verbatim \texttt{add} delta mutator from \texttt{src/backend/crdt/orSet.ts} (lines~984--1049).},label={lst:impl-add}]
+add(
+  localReplicaId: ReplicaId,
+  state: DeltaOrSetState<T>,
+  element: T,
+): DeltaMutationOutput<T> {
+  assertActiveLocalMember(localReplicaId, state)
+  if (typeof element !== "string") {
+    throw new Error("Element must be a string")
+  }
+
+  const nextCounter =
+    Math.max(
+      state.V.versionVector[localReplicaId] ?? 0,
+      state.V.collectedFrontier[localReplicaId] ?? 0,
+    ) + 1
+  const addDot: CausalDot = {
+    replicaId: localReplicaId,
+    counter: nextCounter,
+  }
+
+  const nextVersionVector: Record<ReplicaId, number> = {
+    ...state.V.versionVector,
+    [localReplicaId]: nextCounter,
+  }
+  const nextObserved = cloneObservedMatrix(state.V.observedVectors)
+  nextObserved[localReplicaId] = maxMergeVersionVectors(
+    nextObserved[localReplicaId] ?? {},
+    nextVersionVector,
+  )
+
+  const nextA = cloneActiveElementMap(state.A)
+  nextA[element] = mergeDotLists(nextA[element] ?? [], [addDot])
+  const nextR = cloneTombstoneMap(state.R)
+
+  const nextState: DeltaOrSetState<T> = {
+    V: {
+      versionVector: nextVersionVector,
+      observedVectors: nextObserved,
+      collectedFrontier: { ...state.V.collectedFrontier },
+      epoch: state.V.epoch,
+      activeMembers: [...state.V.activeMembers],
+      evictedMembers: [...state.V.evictedMembers],
+    },
+    A: nextA,
+    R: nextR,
+  }
+
+  const delta: DeltaOrSetState<T> = {
+    V: {
+      versionVector: { ...nextVersionVector },
+      observedVectors: {},
+      collectedFrontier: { ...state.V.collectedFrontier },
+      epoch: state.V.epoch,
+      activeMembers: [...state.V.activeMembers],
+      evictedMembers: [...state.V.evictedMembers],
+    },
+    A: { [element]: [addDot] } as unknown as ActiveElementMap<T>,
+    R: {} as TombstoneMap<T>,
+  }
+
+  return {
+    nextState,
+    delta,
+    isBottomDelta: false,
+  }
+}
+\end{lstlisting}
+
+\begin{lstlisting}[style=tsStyle,caption={Verbatim \texttt{remove} delta mutator from \texttt{src/backend/crdt/orSet.ts} (lines~1051--1144), emitting a bottom delta when no uncovered add-dots exist.},label={lst:impl-remove}]
+remove(
+  localReplicaId: ReplicaId,
+  state: DeltaOrSetState<T>,
+  element: T,
+): DeltaMutationOutput<T> {
+  assertActiveLocalMember(localReplicaId, state)
+  if (typeof element !== "string") {
+    throw new Error("Element must be a string")
+  }
+
+  const currentAdds = state.A[element] ?? []
+  const currentTombstones = state.R[element] ?? []
+  const coveredKeys = new Set<DotKey>(
+    currentTombstones.map((pair) => dotKey(pair.addDot)),
+  )
+  const uncoveredAdds = currentAdds.filter(
+    (dot) => !coveredKeys.has(dotKey(dot)),
+  )
+
+  if (uncoveredAdds.length === 0) {
+    return {
+      nextState: state,
+      delta: createBottomDeltaState<T>({
+        versionVector: state.V.versionVector,
+        collectedFrontier: state.V.collectedFrontier,
+        epoch: state.V.epoch,
+        activeMembers: state.V.activeMembers,
+        evictedMembers: state.V.evictedMembers,
+      }),
+      isBottomDelta: true,
+    }
+  }
+
+  const nextCounter =
+    Math.max(
+      state.V.versionVector[localReplicaId] ?? 0,
+      state.V.collectedFrontier[localReplicaId] ?? 0,
+    ) + 1
+  const removeDot: CausalDot = {
+    replicaId: localReplicaId,
+    counter: nextCounter,
+  }
+
+  const generatedPairs: TombstonePair[] = uncoveredAdds.map((addDot) => ({
+    addDot: { replicaId: addDot.replicaId, counter: addDot.counter },
+    removeDot: { replicaId: removeDot.replicaId, counter: removeDot.counter },
+  }))
+
+  const nextVersionVector: Record<ReplicaId, number> = {
+    ...state.V.versionVector,
+    [localReplicaId]: nextCounter,
+  }
+  const nextObserved = cloneObservedMatrix(state.V.observedVectors)
+  nextObserved[localReplicaId] = maxMergeVersionVectors(
+    nextObserved[localReplicaId] ?? {},
+    nextVersionVector,
+  )
+
+  const nextA = cloneActiveElementMap(state.A)
+  const nextR = cloneTombstoneMap(state.R)
+  nextR[element] = mergeTombstoneLists(nextR[element] ?? [], generatedPairs)
+
+  const nextState: DeltaOrSetState<T> = {
+    V: {
+      versionVector: nextVersionVector,
+      observedVectors: nextObserved,
+      collectedFrontier: { ...state.V.collectedFrontier },
+      epoch: state.V.epoch,
+      activeMembers: [...state.V.activeMembers],
+      evictedMembers: [...state.V.evictedMembers],
+    },
+    A: nextA,
+    R: nextR,
+  }
+
+  const delta: DeltaOrSetState<T> = {
+    V: {
+      versionVector: { ...nextVersionVector },
+      observedVectors: {},
+      collectedFrontier: { ...state.V.collectedFrontier },
+      epoch: state.V.epoch,
+      activeMembers: [...state.V.activeMembers],
+      evictedMembers: [...state.V.evictedMembers],
+    },
+    A: {} as ActiveElementMap<T>,
+    R: { [element]: generatedPairs } as unknown as TombstoneMap<T>,
+  }
+
+  return {
+    nextState,
+    delta,
+    isBottomDelta: false,
+  }
+}
+\end{lstlisting}
+
+\subsection{Frontier- and Epoch-Guarded Join: \texorpdfstring{\texttt{mergeDelta}}{mergeDelta}}
+\label{subsec:impl-merge}
+
+Listing~\ref{lst:impl-merge} shows \texttt{mergeDelta} from \texttt{src/backend/crdt/orSet.ts} (lines~1146--1278). Admission guards execute in strict sequence before cloning state: (1) evicted-sender check returning \texttt{"evicted\_sender"}, (2) epoch check returning \texttt{"stale\_epoch"}, (3) identity bottom-delta fast path, and (4) collected-frontier check returning \texttt{"behind\_collected\_frontier"}. Only admissible deltas reconcile $M_i \setminus E_i$, join $A_i$ and $R_i$ via deterministic tie-breaking, and advance $O_i(j, \cdot)$ and $O_i(i, \cdot)$.
+
+\newpage
+\begin{lstlisting}[style=tsStyle,caption={Verbatim \texttt{mergeDelta} method from \texttt{src/backend/crdt/orSet.ts} (lines~1146--1278) implementing Algorithm~\ref{alg:merge-delta}.},label={lst:impl-merge}]
+mergeDelta(
+  localReplicaId: ReplicaId,
+  state: DeltaOrSetState<T>,
+  senderReplicaId: ReplicaId,
+  delta: DeltaOrSetState<T>,
+): DeltaMergeResult<T> {
+  if (!isValidReplicaId(localReplicaId) || !isValidReplicaId(senderReplicaId)) {
+    throw new Error("Local and sender replica identities are required")
+  }
+
+  // 1. Fence evicted sender (Algorithm 3.2, Line 3)
+  if (state.V.evictedMembers.includes(senderReplicaId)) {
+    return {
+      accepted: false,
+      reason: "evicted_sender",
+      nextState: state,
+    }
+  }
+
+  // 2. Fence outdated epoch (Algorithm 3.2, Line 3)
+  if (delta.V.epoch < state.V.epoch) {
+    return {
+      accepted: false,
+      reason: "stale_epoch",
+      nextState: state,
+    }
+  }
+
+  // Algebraic bottom delta identity check
+  if (delta.V.epoch === state.V.epoch && isPureIdentityBottomDelta(delta)) {
+    return {
+      accepted: true,
+      nextState: state,
+    }
+  }
+
+  // 3. Fence pre-GC payload lagging behind collected frontier F_i (Lines 5-9)
+  for (const [origin, frontierCounter] of Object.entries(
+    state.V.collectedFrontier,
+  )) {
+    if (
+      frontierCounter > 0 &&
+      (delta.V.versionVector[origin] ?? 0) < frontierCounter
+    ) {
+      return {
+        accepted: false,
+        reason: "behind_collected_frontier",
+        nextState: state,
+      }
+    }
+  }
+
+  // 4. Advance epoch & reconcile membership sets M_i, E_i (Lines 10-15)
+  const nextEpoch = Math.max(state.V.epoch, delta.V.epoch)
+  const evictedSet = new Set<ReplicaId>(state.V.evictedMembers)
+  const activeSet = new Set<ReplicaId>(state.V.activeMembers)
+  const nextObserved = cloneObservedMatrix(state.V.observedVectors)
+
+  if (delta.V.epoch >= state.V.epoch) {
+    for (const evicted of delta.V.evictedMembers) {
+      if (isValidReplicaId(evicted)) evictedSet.add(evicted)
+    }
+    for (const member of delta.V.activeMembers) {
+      if (isValidReplicaId(member)) activeSet.add(member)
+    }
+    for (const evicted of evictedSet) {
+      activeSet.delete(evicted)
+      delete nextObserved[evicted]
+    }
+  }
+
+  // 5. Join active add-dot map A_i (Algorithm 3.2, Lines 16-18)
+  const nextA = cloneActiveElementMap(state.A)
+  for (const [element, incomingDots] of Object.entries(delta.A) as Array<
+    [T, readonly CausalDot[]]
+  >) {
+    if (incomingDots.length > 0) {
+      nextA[element] = mergeDotLists(nextA[element] ?? [], incomingDots)
+    }
+  }
+
+  // 6. Join tombstone map R_i with deterministic max_<= tie-break (Lines 19-27)
+  const nextR = cloneTombstoneMap(state.R)
+  for (const [element, incomingPairs] of Object.entries(delta.R) as Array<
+    [T, readonly TombstonePair[]]
+  >) {
+    if (incomingPairs.length > 0) {
+      nextR[element] = mergeTombstoneLists(nextR[element] ?? [], incomingPairs)
+    }
+  }
+
+  // 7. Advance causal vectors, collected frontier, and observation matrix
+  const nextCollectedFrontier = maxMergeVersionVectors(
+    state.V.collectedFrontier,
+    delta.V.collectedFrontier,
+  )
+  const nextVersionVector = maxMergeVersionVectors(
+    maxMergeVersionVectors(state.V.versionVector, delta.V.versionVector),
+    nextCollectedFrontier,
+  )
+
+  if (activeSet.has(senderReplicaId)) {
+    nextObserved[senderReplicaId] = maxMergeVersionVectors(
+      nextObserved[senderReplicaId] ?? {},
+      delta.V.versionVector,
+    )
+  }
+
+  if (activeSet.has(localReplicaId)) {
+    nextObserved[localReplicaId] = maxMergeVersionVectors(
+      nextObserved[localReplicaId] ?? {},
+      nextVersionVector,
+    )
+  }
+
+  const nextState: DeltaOrSetState<T> = {
+    V: {
+      versionVector: nextVersionVector,
+      observedVectors: nextObserved,
+      collectedFrontier: nextCollectedFrontier,
+      epoch: nextEpoch,
+      activeMembers: Array.from(activeSet).sort(),
+      evictedMembers: Array.from(evictedSet).sort(),
+    },
+    A: nextA,
+    R: nextR,
+  }
+
+  return {
+    accepted: true,
+    nextState,
+  }
+}
+\end{lstlisting}
+
+\newpage
+\subsection{Causal-Stability Compaction and Epoch Eviction: \texorpdfstring{\texttt{collectGarbage}}{collectGarbage} and \texorpdfstring{\texttt{epochEvict}}{epochEvict}}
+\label{subsec:impl-gc-evict}
+
+Listing~\ref{lst:impl-gc} implements Algorithm~\ref{alg:collect-garbage} (\texttt{src/backend/crdt/orSet.ts}, lines~1280--1387). Notice that a tombstone pair $(d_a, d_r)$ is removed together with its covered add-dot $d_a$, empty keys are deleted from both \texttt{nextA} and \texttt{nextR} so serialized JSON shrinks to \texttt{\{\}} (2\,B), and \texttt{nextCollectedFrontier} records only the maximum purged counter per remove-dot origin.
+
+\begin{lstlisting}[style=tsStyle,caption={Verbatim \texttt{collectGarbage} method from \texttt{src/backend/crdt/orSet.ts} (lines~1280--1387).},label={lst:impl-gc}]
+collectGarbage(
+  localReplicaId: ReplicaId,
+  state: DeltaOrSetState<T>,
+): GarbageCollectionOutcome<T> {
+  assertActiveLocalMember(localReplicaId, state)
+
+  const nextObserved = cloneObservedMatrix(state.V.observedVectors)
+  nextObserved[localReplicaId] = maxMergeVersionVectors(
+    nextObserved[localReplicaId] ?? {},
+    state.V.versionVector,
+  )
+
+  const contextWithFreshSelf: CausalContext = {
+    ...state.V,
+    observedVectors: nextObserved,
+  }
+  const evaluatedStableFrontier = computeStableCausalFrontier(
+    localReplicaId,
+    contextWithFreshSelf,
+  )
+
+  const isStableRemove = (removeDot: CausalDot): boolean =>
+    state.V.activeMembers.every(
+      (member) =>
+        (nextObserved[member]?.[removeDot.replicaId] ?? 0) >=
+        removeDot.counter,
+    )
+
+  let tombstonesPurged = 0
+  let addDotsPurged = 0
+  const nextCollectedFrontier: Record<ReplicaId, number> = {
+    ...state.V.collectedFrontier,
+  }
+  const nextA = cloneActiveElementMap(state.A)
+  const nextR = {} as Record<T, TombstonePair[]>
+
+  for (const [element, pairs] of Object.entries(state.R) as Array<
+    [T, readonly TombstonePair[]]
+  >) {
+    const keptPairs: TombstonePair[] = []
+    const purgedAddKeys = new Set<DotKey>()
+
+    for (const pair of pairs) {
+      if (isStableRemove(pair.removeDot)) {
+        tombstonesPurged += 1
+        purgedAddKeys.add(dotKey(pair.addDot))
+        nextCollectedFrontier[pair.removeDot.replicaId] = Math.max(
+          nextCollectedFrontier[pair.removeDot.replicaId] ?? 0,
+          pair.removeDot.counter,
+        )
+      } else {
+        keptPairs.push({
+          addDot: { ...pair.addDot },
+          removeDot: { ...pair.removeDot },
+        })
+      }
+    }
+
+    if (purgedAddKeys.size > 0 && nextA[element]) {
+      const beforeCount = nextA[element].length
+      const survivingAdds = nextA[element].filter(
+        (dot) => !purgedAddKeys.has(dotKey(dot)),
+      )
+      addDotsPurged += beforeCount - survivingAdds.length
+      if (survivingAdds.length > 0) {
+        nextA[element] = survivingAdds
+      } else {
+        delete nextA[element]
+      }
+    } else if (nextA[element] && nextA[element].length === 0) {
+      delete nextA[element]
+    }
+
+    if (keptPairs.length > 0) {
+      nextR[element] = keptPairs
+    }
+  }
+
+  const nextVersionVector = maxMergeVersionVectors(
+    state.V.versionVector,
+    nextCollectedFrontier,
+  )
+  nextObserved[localReplicaId] = maxMergeVersionVectors(
+    nextObserved[localReplicaId] ?? {},
+    nextVersionVector,
+  )
+
+  const nextState: DeltaOrSetState<T> = {
+    V: {
+      versionVector: nextVersionVector,
+      observedVectors: nextObserved,
+      collectedFrontier: nextCollectedFrontier,
+      epoch: state.V.epoch,
+      activeMembers: [...state.V.activeMembers],
+      evictedMembers: [...state.V.evictedMembers],
+    },
+    A: nextA,
+    R: nextR,
+  }
+
+  return {
+    nextState,
+    tombstonesPurged,
+    addDotsPurged,
+    evaluatedStableFrontier,
+    updatedCollectedFrontier: { ...nextCollectedFrontier },
+  }
+}
+\end{lstlisting}
+
+Listing~\ref{lst:impl-evict} implements Algorithm~\ref{alg:epoch-evict} (\texttt{src/backend/crdt/orSet.ts}, lines~1389--1463). It prevents self-eviction, unknown-member eviction, and shrinking $M_i$ below one node; when valid, it increments $\varepsilon_i$, sorts both membership lists deterministically, drops \texttt{nextObserved[targetReplicaId]}, and emits the minimal epoch-control delta carrying empty \texttt{A} and \texttt{R} maps.
+
+\begin{lstlisting}[style=tsStyle,caption={Verbatim \texttt{epochEvict} method from \texttt{src/backend/crdt/orSet.ts} (lines~1389--1463).},label={lst:impl-evict}]
+epochEvict(
+  localReplicaId: ReplicaId,
+  state: DeltaOrSetState<T>,
+  targetReplicaId: ReplicaId,
+): EpochEvictionOutcome<T> {
+  assertActiveLocalMember(localReplicaId, state)
+
+  if (
+    !isValidReplicaId(targetReplicaId) ||
+    targetReplicaId === localReplicaId ||
+    !state.V.activeMembers.includes(targetReplicaId) ||
+    state.V.activeMembers.length <= 1
+  ) {
+    return {
+      evicted: false,
+      nextState: state,
+      epochDelta: createBottomDeltaState<T>({
+        versionVector: state.V.versionVector,
+        collectedFrontier: state.V.collectedFrontier,
+        epoch: state.V.epoch,
+        activeMembers: state.V.activeMembers,
+        evictedMembers: state.V.evictedMembers,
+      }),
+      isBottomDelta: true,
+    }
+  }
+
+  const nextEpoch = state.V.epoch + 1
+  const nextActiveMembers = state.V.activeMembers
+    .filter((member) => member !== targetReplicaId)
+    .sort()
+  const nextEvictedMembers = Array.from(
+    new Set([...state.V.evictedMembers, targetReplicaId]),
+  ).sort()
+
+  const nextObserved = cloneObservedMatrix(state.V.observedVectors)
+  delete nextObserved[targetReplicaId]
+  nextObserved[localReplicaId] = maxMergeVersionVectors(
+    nextObserved[localReplicaId] ?? {},
+    state.V.versionVector,
+  )
+
+  const nextState: DeltaOrSetState<T> = {
+    V: {
+      versionVector: { ...state.V.versionVector },
+      observedVectors: nextObserved,
+      collectedFrontier: { ...state.V.collectedFrontier },
+      epoch: nextEpoch,
+      activeMembers: nextActiveMembers,
+      evictedMembers: nextEvictedMembers,
+    },
+    A: cloneActiveElementMap(state.A),
+    R: cloneTombstoneMap(state.R),
+  }
+
+  const epochDelta: DeltaOrSetState<T> = {
+    V: {
+      versionVector: { ...state.V.versionVector },
+      observedVectors: {},
+      collectedFrontier: { ...state.V.collectedFrontier },
+      epoch: nextEpoch,
+      activeMembers: [...nextActiveMembers],
+      evictedMembers: [...nextEvictedMembers],
+    },
+    A: {} as ActiveElementMap<T>,
+    R: {} as TombstoneMap<T>,
+  }
+
+  return {
+    evicted: true,
+    nextState,
+    epochDelta,
+    isBottomDelta: false,
+  }
+}
+\end{lstlisting}
+
+\subsection{Hybrid Baseline Adapters and Wire Framing}
+\label{subsec:impl-adapters}
+
+To compare the $\delta$-OR-Set under identical HTTP framing and offline-buffering rules, \texttt{src/backend/baseline/hybridAdapters.ts} defines a uniform \texttt{HybridSetBaselineAdapter} interface emitting \texttt{BaselineWireEnvelope} records tagged with encoding (\texttt{"json"} or \texttt{"binary-base64"}) and exact UTF-8 byte counts:
+\begin{itemize}
+  \item \texttt{ClientServerLwwSetAdapter}: Tracks per-element \texttt{addTimestamp} and \texttt{removeTimestamp} values ordered by \texttt{HybridLogicalClock.compare} (add-biased on exact tie), queueing client mutations locally while disconnected and exchanging \texttt{"client-mutations"} / \texttt{"server-snapshot"} envelopes through \texttt{cloud-manager}.
+  \item \texttt{DeltaOrSetHybridAdapter}: Wraps \texttt{DeltaOrSetEngine} behind the same adapter interface and metrics collector (\texttt{BaselineAdapterMetrics}) used by \texttt{HttpHybridBaselineTransport}.
+  \item \texttt{YjsSetBaselineAdapter} and \texttt{AutomergeSetBaselineAdapter}: Provide typed runtime driver contracts (\texttt{YjsRuntimeDriver}, \texttt{AutomergeRuntimeDriver}) with base64 binary envelope framing. When optional npm packages (\texttt{yjs}, \texttt{@automerge/automerge}) are absent, initialization throws \texttt{BaselineDependencyUnavailableError} explicitly rather than simulating fake binary sizes.
+\end{itemize}
+
+The benchmark daemon (\texttt{benchmarks/replica-node-server.ts}) instantiates \texttt{DeltaOrSetEngine} directly for \texttt{delta-orset-gc}, \texttt{delta-orset-no-gc}, and \texttt{cvrdt-orset-full} alongside \texttt{ClientServerLwwSetAdapter} for \texttt{client-server-lww}, ensuring all four active benchmark engines share identical HTTP server routing, JSON serialization, and V8 heap sampling boundaries.
+
+\section{Client Application Demonstrator (SyncDesk PWA)}
+\label{sec:pwa-demonstrator}
+
+To demonstrate how the synchronization abstractions described in Sections~\ref{sec:delta-orset-formalism}--\ref{sec:sys-implementation} surface to retail operators under intermittent connectivity, the repository includes a React~19 / Vite / Tailwind~CSS progressive web application (\emph{SyncDesk}). The demonstrator serves strictly as an interactive client prototype; all quantitative protocol benchmarks reported in Chapters~\ref{chap:methodology} and~\ref{chap:results} execute directly against the headless Node.js daemon (\texttt{benchmarks/replica-node-server.ts}) over isolated Docker bridge networks.
+
+\subsection{Mobile Storefront Views and Replica Identity Exposure}
+\label{subsec:pwa-mobile-views}
+
+Figure~\ref{fig:pwa-mobile-ui} groups three mobile viewport captures (iPhone~14~Pro layout) showing local-first persistence, menu layout, and replica identity assignment. The dashboard confirms local durability (\emph{``Your changes are still saved locally''}) while displaying \emph{Pending changes: 0} whenever the outbound delta buffer $\Delta_{i \to j}$ is drained. The \emph{Devices} panel surfaces the durable client identifier assigned to the local browser instance (\texttt{replica-6d64085f-e867-4fe3-85a9-fab913712205}) alongside peer \texttt{Kitchen display} (\texttt{replica-c91d}), matching the unique replica IDs $i \in \mathcal{R}$ used to construct causal dots $(i, c)$.
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{0.31\textwidth}
+  \centering
+  \includegraphics[width=\linewidth]{assets/screenshots/14_mobile_dashboard.png}
+  \caption{Dashboard: 11 products, 3 restock alerts, 0 pending changes.}
+  \label{fig:pwa-mob-dashboard}
+\end{subfigure}\hfill
+\begin{subfigure}[b]{0.31\textwidth}
+  \centering
+  \includegraphics[width=\linewidth]{assets/screenshots/15_mobile_menu.png}
+  \caption{Menu drawer: catalog, inventory, and synchronization views.}
+  \label{fig:pwa-mob-menu}
+\end{subfigure}\hfill
+\begin{subfigure}[b]{0.31\textwidth}
+  \centering
+  \includegraphics[width=\linewidth]{assets/screenshots/16_mobile_devices.png}
+  \caption{Devices: durable replica UUIDs and live sync states.}
+  \label{fig:pwa-mob-devices}
+\end{subfigure}
+\caption[SyncDesk PWA mobile viewport screenshots (dashboard, menu, and devices).]{Mobile viewport captures of the SyncDesk PWA demonstrator: (a)~operational summary reflecting local-first persistence and drained outbound delta queue (\emph{Pending changes: 0}); (b)~menu drawer exposing \emph{Sync status}, \emph{Activity}, \emph{Pending changes}, and \emph{Devices}; (c)~device registry binding each client to a unique persistent UUID (\texttt{replica-6d64085f-\ldots}) analogous to $i \in \mathcal{R}$.}
+\label{fig:pwa-mobile-ui}
+\end{figure}
+
+\subsection{Web Catalog Projection and Replica Membership States}
+\label{subsec:pwa-web-catalog}
+
+Figure~\ref{fig:pwa-web-catalog-sync} pairs the bilingual catalog projection with the desktop replica membership monitor. In Figure~\ref{fig:pwa-web-catalog}, product rows display English and Arabic labels, unit prices in Algerian Dinars (\texttt{40\,DA}--\texttt{350\,DA}), and stock classifications (\emph{In stock}, \emph{Low stock}, \emph{Out of stock}) computed from the converged local projection and flagged \emph{Synchronized}. In Figure~\ref{fig:pwa-web-devices}, the UI distinguishes every membership state required by the causal-stability and eviction model: active online peers (\texttt{Counter tablet}, \texttt{Kitchen display}), a temporarily partitioned node buffering unsent local updates (\texttt{Manager phone}, \texttt{replica-5be0}, \emph{Offline}, \emph{Pending: 2 changes}), an unprobed peer (\texttt{Back-office laptop}, \texttt{replica-1e84}, \emph{Unknown}), and a long-disconnected node removed from the active quorum (\texttt{Stockroom scanner}, \texttt{replica-77ac}, \emph{Evicted}, \emph{18 days ago}). That \emph{Evicted} transition directly illustrates the operator-visible outcome of \texttt{epochEvict} (Listing~\ref{lst:impl-evict}), which drops the stale replica from $M_i$ into $E_i$ so causal-stability GC resumes without unbounded tombstone retention.
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}{0.92\textwidth}
+  \centering
+  \framedimg[width=\dimexpr\linewidth-1pt\relax,height=0.39\textheight,keepaspectratio]{assets/screenshots/17_web_products.png}
+  \caption{Bilingual product catalog (10 of 11 products shown) priced in Algerian Dinars (\texttt{DA}).}
+  \label{fig:pwa-web-catalog}
+\end{subfigure}
+\par\vspace{0.6em}
+\begin{subfigure}{0.92\textwidth}
+  \centering
+  \framedimg[width=\dimexpr\linewidth-1pt\relax,height=0.33\textheight,keepaspectratio]{assets/screenshots/18_web_devices.png}
+  \caption{Replica registry showing \emph{Online}, \emph{Offline} (\emph{Pending: 2 changes}), \emph{Unknown}, and \emph{Evicted} states.}
+  \label{fig:pwa-web-devices}
+\end{subfigure}
+\caption[SyncDesk PWA web catalog and replica membership screenshots.]{Desktop web views of SyncDesk: (a)~converged catalog table projecting bilingual EN/AR items, \texttt{DA} unit prices, and stock tiers marked \emph{Synchronized}; (b)~multi-replica status table mapping disconnected clients with buffered operations (\emph{Pending: 2 changes} in $\Delta_{i \to j}$) and long-absent replicas (\emph{Evicted}) to the membership sets $M_i$ and $E_i$ maintained by \texttt{DeltaOrSetEngine}.}
+\label{fig:pwa-web-catalog-sync}
+\end{figure}
+
+\subsection{Synchronization Activity Traces and Retry Fault Handling}
+\label{subsec:pwa-activity}
+
+Figure~\ref{fig:pwa-activity-logs} contrasts a nominal reconnection-and-merge sequence against repeated backend transport failures in the PWA activity log. In Figure~\ref{fig:pwa-log-converged}, the trace records replica disconnection and reconnection (\texttt{Manager phone disconnected}, \texttt{Kitchen display connected}), a local price mutation (\texttt{110\,DA} $\to$ \texttt{120\,DA}), receipt of a remote stock delta (\emph{State received (1 remote change)}), application via the merge path (\emph{Merge completed}), and arrival at quiescence (\emph{Replicas converged}, \emph{Pending changes: 0}). In Figure~\ref{fig:pwa-log-failures}, repeated \emph{``Backend synchronization failed: The backend returned an invalid response''} alerts alternate with \emph{``Synchronization started: 0 local changes to send''} retries, demonstrating that transport faults surface explicitly without discarding local state or fabricating fake convergence acknowledgements.
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}{0.92\textwidth}
+  \centering
+  \framedimg[width=\dimexpr\linewidth-1pt\relax,height=0.32\textheight,keepaspectratio]{assets/screenshots/19_web_activity_converged.png}
+  \caption{Nominal reconnection sequence ending at \emph{Merge completed} and \emph{Replicas converged}.}
+  \label{fig:pwa-log-converged}
+\end{subfigure}
+\par\vspace{0.6em}
+\begin{subfigure}{0.92\textwidth}
+  \centering
+  \framedimg[width=\dimexpr\linewidth-1pt\relax,height=0.38\textheight,keepaspectratio]{assets/screenshots/20_web_activity_failures.png}
+  \caption{Explicit failure surfacing and repeated retry attempts on invalid backend responses.}
+  \label{fig:pwa-log-failures}
+\end{subfigure}
+\caption[SyncDesk PWA synchronization activity logs (convergence and failure retry).]{Activity-log telemetry in the SyncDesk PWA: (a)~successful delta-exchange lifecycle from local edit (\texttt{110\,DA} $\to$ \texttt{120\,DA}) and remote ingestion through \emph{Merge completed} and \emph{Replicas converged (Pending changes: 0)}; (b)~defensive error handling when the backend returns malformed HTTP responses, preserving local state across retry cycles without silent drops.}
+\label{fig:pwa-activity-logs}
+\end{figure}
+
+\subsection{Conceptual Landing View, Sidebar Shell, and Client State Telemetry}
+\label{subsec:pwa-metrics-landing}
+
+Figure~\ref{fig:pwa-metrics-landing} assembles the remaining three demonstrator captures. The landing screen (Figure~\ref{fig:pwa-landing}) summarizes the offline-first merge intuition for non-specialist reviewers (\texttt{Replica A}: \texttt{price=450, stock +3} and \texttt{Replica B}: \texttt{price=470, stock -2} converging to \texttt{Same state}: \texttt{price=470, stock +1}). The desktop sidebar (Figure~\ref{fig:pwa-sidebar}) mirrors the mobile route hierarchy across \emph{Workspace}, \emph{Catalog}, \emph{Inventory}, \emph{Synchronization}, and \emph{Settings}. Finally, the mobile metrics screen (Figure~\ref{fig:pwa-mob-metrics}) strictly separates \emph{Real} measurements from \emph{Simulation metric} counters: it reports a measured \emph{Local state size} of \texttt{26.8\,KB} directly from client storage alongside zeroed transport counters (\emph{Bytes sent: 0\,B}, \emph{Bytes received: 0\,B}, \emph{Merges: 0}, \emph{Conflicts resolved: 0}) when no simulated exchanges have run, and highlights the \emph{Evicted} device indicator. All quantitative wire-byte, tombstone-byte, and latency claims in Chapter~\ref{chap:results} derive exclusively from the instrumented backend daemon CSV artifacts rather than these client demo counters.
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{0.53\textwidth}
+  \centering
+  \includegraphics[width=\linewidth,height=6.5cm,keepaspectratio]{assets/screenshots/21_web_landing.png}
+  \caption{Demo landing explaining replica convergence.}
+  \label{fig:pwa-landing}
+\end{subfigure}\hfill
+\begin{subfigure}[b]{0.16\textwidth}
+  \centering
+  \framedimg[width=\dimexpr\linewidth-1pt\relax,height=6.5cm,keepaspectratio]{assets/screenshots/22_web_sidebar.png}
+  \caption{Sidebar nav.}
+  \label{fig:pwa-sidebar}
+\end{subfigure}\hfill
+\begin{subfigure}[b]{0.26\textwidth}
+  \centering
+  \includegraphics[width=\linewidth,height=6.5cm,keepaspectratio]{assets/screenshots/23_mobile_metrics.png}
+  \caption{Metrics (\texttt{26.8\,KB}).}
+  \label{fig:pwa-mob-metrics}
+\end{subfigure}
+\caption[SyncDesk PWA landing page, desktop sidebar, and mobile metrics view.]{Additional SyncDesk PWA views: (a)~conceptual landing illustration of concurrent price and stock updates converging to identical replica state; (b)~desktop sidebar organizing workspace, catalog, inventory, synchronization, and settings routes; (c)~mobile metrics panel distinguishing the measured \emph{Real} \emph{Local state size} (\texttt{26.8\,KB}) from \emph{Simulation metric} counters (\texttt{0\,B} / \texttt{0}) and displaying the \emph{Evicted} membership card.}
+\label{fig:pwa-metrics-landing}
+\end{figure}
