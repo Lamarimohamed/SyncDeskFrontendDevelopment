@@ -1,0 +1,77 @@
+% thesis-overleaf/chapters/01_context.tex
+% Chapter 1 — Overview of the General Context
+% Exact title from Graduation.docx Page 3; structure from specification guide Chapter 1.
+
+\chapter{Overview of the General Context}
+\label{chap:context}
+
+\section{Context and Motivation}
+\label{sec:context-motivation}
+
+Distributed applications deployed in retail branches, warehouses, and remote field offices operate over links that frequently drop packets, exhibit high round-trip jitter, or lose wide-area routing entirely. A point-of-sale terminal cannot pause catalog edits or sales recording while waiting for a cloud round-trip. Storing state locally restores responsiveness, but it splits a single logical catalog into multiple independent replicas that evolve concurrently during partitions.
+
+Reconciling those divergent replicas requires balancing three properties: local availability during partitions, deterministic convergence without manual conflict resolution, and predictable resource consumption over time. Traditional client-server designs sacrifice availability whenever the central hub drops offline. Unbounded Conflict-Free Replicated Data Types (CRDTs) preserve availability and Strong Eventual Consistency (SEC), but they accumulate version-vector entries and deletion tombstones indefinitely. In a branch catalog experiencing daily item additions, seasonal removals, and temporary promotions, historical deletion records grow monotonically with total churn $D$ rather than active item count $N_{\mathrm{live}}$.
+
+This thesis treats the retail catalog scenario strictly as a realistic workload demonstrator. The scientific subject is the synchronization protocol itself: specifically, how delta-state replication, causal-stability garbage collection, and epoch-based membership eviction interact under hybrid Wide Area Network (WAN) and Local Area Network (LAN) topologies.
+
+\section{Problem Statement and Research Questions}
+\label{sec:problem-rqs}
+
+Removing an element from a replicated set without central coordination creates a tension between memory bounds and safety. If a replica discards deletion metadata immediately after deleting an item $x$, a delayed pre-deletion message carrying the old insertion identifier of $x$ cannot be distinguished from a fresh insertion and silently \emph{resurrects} $x$. Retaining every tombstone permanently prevents resurrection, but it incurs $\Theta(D)$ storage and full-state serialization overhead. Meanwhile, adding store-level LAN fallback accelerates local agreement during WAN blackouts while introducing partial-topology delivery paths that complicate causal stability tracking.
+
+Two research questions anchor this study:
+\begin{itemize}
+  \item \textbf{RQ1 (Metadata Inflation and Causal Garbage Collection):} How does metadata (tombstone and version-vector) growth behave in a Delta-State OR-Set replica under intermittent connectivity, and how effectively does causal-stability-based garbage collection bound this growth when replicas remain offline for extended periods?
+  \item \textbf{RQ2 (Hybrid LAN Fallback):} Does LAN peer fallback reduce convergence latency and WAN server-link bandwidth compared with server-only synchronization under identical network fault schedules?
+\end{itemize}
+
+\section{Research Objectives, Hypotheses, and Contributions}
+\label{sec:objectives-contributions}
+
+To answer RQ1 and RQ2 empirically, we define three testable hypotheses evaluated in Chapter~\ref{chap:methodology}:
+\begin{itemize}
+  \item \textbf{H1 ($\delta$-Group Wire Bandwidth Compression):} Per-neighbor delta-group coalescing ($\Delta_{i \to j} = \bigsqcup_k \delta_k$) lowers mean payload size per exchange ($\mathrm{KB}/\delta$) and total wire bytes compared with full-state CvRDT OR-Set anti-entropy under identical intermittent WAN schedules, without sacrificing concurrent additions against the CRDT ground truth.
+  \item \textbf{H2 (Bounded Deletion Metadata without Resurrection):} Without garbage collection, tombstone metadata grows monotonically with cumulative deletions $D$. With causal-stability compaction, steady-state tombstone storage drops to zero bytes once active peers acknowledge the removal cut, bounded only by the offline window of the slowest active member and an $O(|M_i| + |E_i|)$ collected-frontier vector, with zero element resurrections.
+  \item \textbf{H3 (Liveness Recovery and Fencing under Epoch Eviction):} When an active replica remains isolated past an administrative lease timeout, causal-stability reclamation stalls; explicit membership epoch eviction advances $\varepsilon_i$, restores tombstone compaction across surviving members, and rejects late stale-epoch packets from the evicted identity.
+\end{itemize}
+
+This work makes four concrete technical contributions:
+\begin{enumerate}
+  \item \textbf{Formal $\delta$-OR-Set Specification:} A tuple state model $\mathcal{S}_i = (V_i, A_i, R_i)$ uniting causal version vectors, an observation matrix $O_i$, a compact collected frontier $F_i$, and membership epoch sets $(M_i, E_i)$ with deterministic covering-dot tie-breaking.
+  \item \textbf{Safe Reclamation and Epoch Eviction Protocol:} Pseudocode and proofs for \textsc{collect\_garbage} and \textsc{epoch\_evict}, paired with \textsc{merge\_delta} admission guards that fence evicted senders, stale epochs, and pre-GC packets.
+  \item \textbf{TypeScript/Node.js Engine and Hybrid Baseline Adapters:} A pure functional implementation (\texttt{DeltaOrSetEngine}) plus unified HTTP baseline adapters for Client-Server LWW, full-state CvRDT, and dynamically loaded Yjs/Automerge drivers.
+  \item \textbf{Reproducible Multi-Replica Testbed:} A four-container Docker Compose cluster (\texttt{cloud-manager} and three dual-homed \texttt{staff-replica} nodes) with Linux \texttt{tc netem} fault scripts, paired-seed workloads, and SHA-256-checksummed CSV/JSON telemetry.
+\end{enumerate}
+
+\section{Research Methodology and Thesis Structure}
+\label{sec:methodology-structure}
+
+We adopt a code-first experimental systems methodology: formalizing mathematical invariants first, implementing the protocol in TypeScript on Node.js~22, validating safety with deterministic and randomized property tests (1,000-seed and 200-seed replay suites), and measuring protocol behavior across containerized network partitions. Table~\ref{tab:locked-decisions} records the locked architectural decisions governing scope and experimental validity.
+
+\begin{table}[htbp]
+\centering
+\caption{Locked technical and methodological decisions (D0--D5) guiding the research prototype.}
+\label{tab:locked-decisions}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}llp{4.3cm}X@{}}
+\toprule
+\textbf{ID} & \textbf{Area} & \textbf{Adopted Choice} & \textbf{Technical Rationale} \\
+\midrule
+D0 & Research Topic & $\delta$-CRDT Offline Sync and Causal GC & Targets metadata inflation directly with clear formal invariants. \\
+D1 & Sync Topology & Hybrid (Cloud WAN + Store LAN fallback) & Preserves store-local availability without WAN NAT traversal overhead. \\
+D2 & Stack & TypeScript / Node.js~22 & Unified type-safe engine and direct V8 heap profiling (\texttt{heapUsed}). \\
+D3 & Testbed & Node.js containers + Docker Compose & Isolates protocol metrics from browser TLS and WebRTC signaling noise. \\
+D4 & Concurrency & 1 Cloud Manager + 3 Staff Replicas & Generates concurrent add/remove conflicts across asymmetric cuts. \\
+D5 & Baselines & LWW, CvRDT, No-GC (+ Yjs/Automerge adapters) & LWW exposes clock-biased lost updates; CvRDT/No-GC ablate $\delta$ and GC gains. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+We deliberately exclude browser UI expansion, commercial payment workflows, and clock-skew stress scenarios from the core evaluation so experimental effort stays focused on the synchronization protocol. The remainder of this thesis proceeds as follows:
+\begin{itemize}
+  \item \textbf{Chapter~\ref{chap:background} (Theoretical Background and State of the Art):} Reviews consistency models, CmRDT/CvRDT/$\delta$-CRDT algebra, metadata inflation, causal stability, Yjs, Automerge, and local peer discovery.
+  \item \textbf{Chapter~\ref{chap:architecture} (System Architecture and Proposed Protocol):} Formalizes $\mathcal{S}_i = (V_i, A_i, R_i)$, the hybrid WAN/LAN architecture, Algorithms~3.1--3.4, and the TypeScript implementation mapping.
+  \item \textbf{Chapter~\ref{chap:methodology} (Experimental Methodology and Evaluation Setup):} Details hypotheses H1--H3, the dual-bridge Docker testbed, fault Schedules~A--C, workload profiles W1--W3, baseline engines, and threats to validity.
+  \item \textbf{Chapter~\ref{chap:results} (Experimental Results, Discussion, and Limitations):} Presents empirical telemetry from the 48-trial Docker validation run and randomized property suites, interprets trade-offs, and documents scope limits.
+  \item \textbf{General Conclusion and Future Work:} Summarizes verified contributions and outlines next steps toward full $N=30$ native-\texttt{netem} and Yjs/Automerge evaluations.
+\end{itemize}

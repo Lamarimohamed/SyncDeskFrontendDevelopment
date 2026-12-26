@@ -1,0 +1,132 @@
+% thesis-overleaf/references.bib
+% Verified foundational references for Delta-State CRDTs, OR-Sets, Causal Stability,
+% Local-First Software, Yjs, Automerge, Bounded Counters, and mDNS.
+
+@inproceedings{brewer2000cap,
+  author    = {Eric A. Brewer},
+  title     = {Towards Robust Distributed Systems (Invited Talk)},
+  booktitle = {Proceedings of the 19th Annual ACM Symposium on Principles of Distributed Computing (PODC)},
+  year      = {2000},
+  address   = {Portland, OR, USA},
+  publisher = {ACM}
+}
+
+@article{gilbert2002brewer,
+  author    = {Seth Gilbert and Nancy Lynch},
+  title     = {Brewer's Conjecture and the Feasibility of Consistent, Available, Partition-Tolerant Web Services},
+  journal   = {ACM SIGACT News},
+  volume    = {33},
+  number    = {2},
+  pages     = {51--59},
+  year      = {2002},
+  doi       = {10.1145/564585.564601}
+}
+
+@article{abadi2012pacelc,
+  author    = {Daniel J. Abadi},
+  title     = {Consistency Tradeoffs in Modern Distributed Database System Design: {CAP} is Only Part of the Story},
+  journal   = {Computer},
+  volume    = {45},
+  number    = {2},
+  pages     = {37--42},
+  year      = {2012},
+  publisher = {IEEE},
+  doi       = {10.1109/MC.2012.33}
+}
+
+@techreport{shapiro2011crdt,
+  author      = {Marc Shapiro and Nuno Pregui{\c{c}}a and Carlos Baquero and Marek Zawirski},
+  title       = {A Comprehensive Study of Convergent and Commutative Replicated Data Types},
+  institution = {INRIA Centre Paris-Rocquencourt},
+  number      = {RR-7506},
+  year        = {2011},
+  url         = {https://hal.inria.fr/inria-00555588}
+}
+
+@article{bieniusa2012optimized,
+  author        = {Annette Bieniusa and Marek Zawirski and Nuno Pregui{\c{c}}a and Marc Shapiro and Carlos Baquero and Valter Balegas},
+  title         = {An Optimized Conflict-Free Replicated Set},
+  journal       = {arXiv preprint arXiv:1210.3368},
+  year          = {2012},
+  eprint        = {1210.3368},
+  archivePrefix = {arXiv}
+}
+
+@inproceedings{balegas2015putting,
+  author    = {Valter Balegas and S{\'e}rgio Duarte and Carla Ferreira and Rodrigo Rodrigues and Nuno Pregui{\c{c}}a and Mahsa Najafzadeh and Marc Shapiro},
+  title     = {Putting Consistency Back into Eventual Consistency},
+  booktitle = {Proceedings of the Tenth European Conference on Computer Systems (EuroSys)},
+  pages     = {6:1--6:16},
+  year      = {2015},
+  publisher = {ACM},
+  doi       = {10.1145/2741948.2741972}
+}
+
+@inproceedings{nicolaescu2016yata,
+  author    = {Petru Nicolaescu and Kevin Jahns and Michael Derntl and Ralf Klamma},
+  title     = {Near Real-Time Peer-to-Peer Shared Editing on Extensible Data Types},
+  booktitle = {Proceedings of the 19th International Conference on Supporting Group Work (GROUP)},
+  pages     = {39--49},
+  year      = {2016},
+  publisher = {ACM},
+  doi       = {10.1145/2957276.2957310}
+}
+
+@article{kleppmann2017json,
+  author    = {Martin Kleppmann and Alastair R. Beresford},
+  title     = {A Conflict-Free Replicated {JSON} Datatype},
+  journal   = {IEEE Transactions on Parallel and Distributed Systems},
+  volume    = {28},
+  number    = {10},
+  pages     = {2733--2746},
+  year      = {2017},
+  publisher = {IEEE},
+  doi       = {10.1109/TPDS.2017.2697382}
+}
+
+@article{baquero2017making,
+  author    = {Carlos Baquero and Paulo S{\'e}rgio Almeida and Ali Shoker},
+  title     = {Pure Operation-Based Replicated Data Types},
+  journal   = {arXiv preprint arXiv:1710.04469},
+  year      = {2017},
+  note      = {Extended version of PaPoC 2014 / IEEE TPDS causal-stability formulation}
+}
+
+@article{almeida2018delta,
+  author    = {Paulo S{\'e}rgio Almeida and Ali Shoker and Carlos Baquero},
+  title     = {Delta State Replicated Data Types},
+  journal   = {Journal of Parallel and Distributed Computing},
+  volume    = {111},
+  pages     = {162--173},
+  year      = {2018},
+  publisher = {Elsevier},
+  doi       = {10.1016/j.jpdc.2017.08.003}
+}
+
+@inproceedings{kleppmann2019localfirst,
+  author    = {Martin Kleppmann and Adam Wiggins and Peter van Hardenberg and Mark McGranaghan},
+  title     = {Local-First Software: You Own Your Data, in Spite of the Cloud},
+  booktitle = {Proceedings of the 2019 ACM SIGPLAN International Symposium on New Ideas, New Paradigms, and Reflections on Programming and Software (Onward!)},
+  pages     = {154--178},
+  year      = {2019},
+  publisher = {ACM},
+  doi       = {10.1145/3359591.3359737}
+}
+
+@inproceedings{kleppmann2020byzantine,
+  author    = {Martin Kleppmann and Heidi Howard},
+  title     = {Byzantine Eventual Consistency and the Fundamental Limits of Peer-to-Peer Databases},
+  booktitle = {arXiv preprint arXiv:2012.00472},
+  year      = {2020},
+  note      = {Also covers causal hash-graph synchronization in local-first CRDT stores}
+}
+
+@techreport{cheshire2013mdns,
+  author      = {Stuart Cheshire and Marc Krochmal},
+  title       = {Multicast {DNS}},
+  institution = {Internet Engineering Task Force (IETF)},
+  type        = {RFC},
+  number      = {6762},
+  year        = {2013},
+  doi         = {10.17487/RFC6762}
+}

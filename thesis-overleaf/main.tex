@@ -1,0 +1,244 @@
+% !TEX program = xelatex
+% Master Thesis: Design and Evaluation of a Delta-State CRDT Synchronization Protocol
+%                for Hybrid Network Architectures
+% (Subtitle: Optimizing Offline-First State Synchronization via Delta CRDTs and Causal Stability)
+% University of August 20, 1955 - Skikda | Faculty of Science | Department of Computer Science
+% Formatted to match Graduation.docx, BOUROUBI-CHAREF-MASTER2-RSE.pdf, and the thesis writing guide.
+
+\documentclass[12pt,a4paper,oneside]{report}
+
+% --- Page Geometry & Line Spacing ---
+\usepackage[a4paper,margin=2.5cm,headheight=15pt,headsep=18pt,footskip=28pt]{geometry}
+\usepackage{setspace}
+\onehalfspacing
+
+% --- Mathematics & Formal Environments ---
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{pifont}
+\newtheorem{definition}{Definition}[chapter]
+\newtheorem{invariant}{Safety Invariant}[chapter]
+\newtheorem{assumption}{System Assumption}[chapter]
+
+% --- Graphics, Color, Tables, Floats & Captions ---
+\usepackage{graphicx}
+\usepackage{xcolor}
+\definecolor{skikdaSlate}{HTML}{44546A}
+\definecolor{skikdaAccent}{HTML}{C00000}
+\definecolor{codeBg}{HTML}{F7F8FA}
+\definecolor{codeBorder}{HTML}{D0D7DE}
+\definecolor{codeKw}{HTML}{0550AE}
+\definecolor{codeComment}{HTML}{57606A}
+\definecolor{codeString}{HTML}{0A3069}
+\definecolor{barGc}{HTML}{1F5A8A}
+\definecolor{barNoGc}{HTML}{B03A2E}
+\definecolor{barFull}{HTML}{C67D1A}
+\definecolor{barLww}{HTML}{5E6C7A}
+
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{float}
+\usepackage[labelfont=bf,labelsep=colon,font=small]{caption}
+\usepackage{enumitem}
+
+% --- Headers & Footers (modeled on BOUROUBI-CHAREF-MASTER2-RSE.pdf) ---
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\MakeUppercase{\leftmark}}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\footrulewidth}{0pt}
+\renewcommand{\chaptermark}[1]{\markboth{Chapter~\thechapter.\ #1}{}}
+\renewcommand{\sectionmark}[1]{}
+
+\fancypagestyle{plain}{%
+  \fancyhf{}
+  \fancyfoot[C]{\thepage}
+  \renewcommand{\headrulewidth}{0pt}
+  \renewcommand{\footrulewidth}{0pt}
+}
+
+% --- Chapter & Section Styling (package loaded before polyglossia/bidi; formats applied after) ---
+\usepackage{titlesec}
+
+% --- Listings for brief TypeScript contract excerpts ---
+\usepackage{listings}
+\lstdefinelanguage{TypeScript}{
+  keywords={export,interface,type,readonly,string,number,boolean,const,return,if,else},
+  sensitive=true,
+  comment=[l]{//},
+  morecomment=[s]{/*}{*/},
+  morestring=[b]",
+  morestring=[b]'
+}
+\lstdefinestyle{tsStyle}{
+  language=TypeScript,
+  backgroundcolor=\color{codeBg},
+  frame=single,
+  rulecolor=\color{codeBorder},
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{codeKw}\bfseries,
+  commentstyle=\color{codeComment}\itshape,
+  stringstyle=\color{codeString},
+  numbers=left,
+  numberstyle=\tiny\color{codeComment},
+  numbersep=7pt,
+  breaklines=true,
+  showstringspaces=false,
+  tabsize=2,
+  captionpos=b,
+  xleftmargin=12pt,
+  xrightmargin=4pt,
+  aboveskip=10pt,
+  belowskip=8pt
+}
+\lstset{style=tsStyle}
+
+% --- Diagrams & Plots ---
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.16}
+
+% --- Algorithms ---
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\floatname{algorithm}{Algorithm}
+
+% --- URLs & Hyperlinks ---
+\usepackage{url}
+\usepackage[hidelinks,
+  pdftitle={Design and Evaluation of a Delta-State CRDT Synchronization Protocol for Hybrid Network Architectures},
+  pdfauthor={Mohamed Lamari and Touiker Mohamed Mehdi},
+  pdfsubject={Master Thesis - Computer Networks and Distributed Systems},
+  pdfkeywords={Delta-State CRDT, OR-Set, Causal Stability, Garbage Collection, Epoch Eviction, Hybrid WAN/LAN}
+]{hyperref}
+
+% --- Multilingual XeLaTeX Setup (loaded LAST for bidi compatibility) ---
+\usepackage{iftex}
+\usepackage{fontspec}
+\usepackage{polyglossia}
+\setmainlanguage{english}
+\setotherlanguage{french}
+\setotherlanguage{arabic}
+\IfFontExistsTF{TeX Gyre Termes}{%
+  \setmainfont{TeX Gyre Termes}%
+}{%
+  \IfFontExistsTF{Times New Roman}{%
+    \setmainfont{Times New Roman}%
+  }{%
+    \setmainfont{Liberation Serif}%
+    \renewcommand{\textsc}[1]{\textup{#1}}%
+  }%
+}
+\setmonofont[Scale=0.86]{DejaVu Sans Mono}
+\newfontfamily\arabicfont[Script=Arabic,Scale=1.08]{Amiri}
+\IfFileExists{assets/fonts/andlso.ttf}{%
+  \newfontfamily\coverarabicfont[Path=assets/fonts/,Script=Arabic,Scale=1.15,AutoFakeBold=1.8]{andlso.ttf}%
+}{%
+  \IfFontExistsTF{Andalus}{%
+    \newfontfamily\coverarabicfont[Script=Arabic,Scale=1.15,AutoFakeBold=1.8]{Andalus}%
+  }{%
+    \newfontfamily\coverarabicfont[Script=Arabic,Scale=1.12]{Amiri}%
+  }%
+}
+
+% --- Chapter & Section Styling via titlesec (after polyglossia/bidi so bidi cannot overwrite) ---
+\titleformat{\chapter}[display]
+  {\thispagestyle{empty}\normalfont\centering\bfseries\color{skikdaSlate}}
+  {%
+    {\makebox[\textwidth][l]{\hspace*{3.7cm}\makebox[14.8cm][s]{\color{skikdaAccent}\titlerule[2.8pt]}}}\\[7.8cm]%
+    {\fontsize{64}{70}\selectfont CHAPTER~\thechapter}{\fontsize{28}{32}\selectfont :}%
+  }
+  {24pt}
+  {\fontsize{24}{30}\selectfont}
+  [\clearpage]
+\titlespacing*{\chapter}{0pt}{0pt}{0pt}
+
+\titleformat{name=\chapter,numberless}[block]
+  {\setstretch{1.0}\setlength{\parskip}{0pt}\normalfont\centering\bfseries\color{skikdaSlate}}
+  {}
+  {0pt}
+  {\fontsize{22}{24}\selectfont}
+  [\vspace{-14pt}{\makebox[\textwidth][c]{\makebox[0.45\textwidth][s]{\color{skikdaAccent}\titlerule[1.6pt]}}}]
+\titlespacing*{name=\chapter,numberless}{0pt}{-10pt}{20pt}
+
+\titleformat{\section}{\normalfont\Large\bfseries}{\thesection}{0.8em}{}
+\titleformat{\subsection}{\normalfont\large\bfseries}{\thesubsection}{0.7em}{}
+\titleformat{\subsubsection}{\normalfont\normalsize\bfseries}{\thesubsubsection}{0.6em}{}
+
+% --- Paragraph Layout ---
+\setlength{\parindent}{1.2em}
+\setlength{\parskip}{4pt}
+\sloppy
+
+\begin{document}
+
+% =============================================================================
+% Unnumbered Front Matter (Matches BOUROUBI-CHAREF-MASTER2-RSE.pdf pp. 1-6)
+% =============================================================================
+\hypersetup{pageanchor=false}
+\pagenumbering{gobble}
+\pagestyle{empty}
+
+\input{frontmatter/01_cover}
+\input{frontmatter/02_acknowledgements}
+\input{frontmatter/03_dedications}
+\input{frontmatter/04_abstracts}
+\input{frontmatter/05_abstract_arabic}
+
+% =============================================================================
+% Roman-Numbered Lists & Abbreviations (Matches PDF pp. 7-15)
+% =============================================================================
+\clearpage
+\hypersetup{pageanchor=true}
+\pagestyle{fancy}
+\pagenumbering{roman}
+\setcounter{page}{1}
+
+\markboth{Table of Contents}{}
+\tableofcontents
+\clearpage
+
+\phantomsection
+\addcontentsline{toc}{chapter}{List of Figures}
+\markboth{List of Figures}{}
+\listoffigures
+\clearpage
+
+\phantomsection
+\addcontentsline{toc}{chapter}{List of Tables}
+\markboth{List of Tables}{}
+\listoftables
+\clearpage
+
+\input{frontmatter/06_abbreviations}
+\clearpage
+
+% =============================================================================
+% Main Body (Arabic Page 1 starts at General Introduction, per PDF & DOCX)
+% =============================================================================
+\pagenumbering{arabic}
+\setcounter{page}{1}
+
+\input{chapters/00_general_introduction}
+\input{chapters/01_context}
+\input{chapters/02_background}
+\input{chapters/03_architecture}
+\input{chapters/04_methodology}
+\input{chapters/05_results_discussion}
+\input{chapters/06_conclusion}
+
+% =============================================================================
+% Bibliography (numeric citations [1], [2], ... matching reference PDF)
+% =============================================================================
+\clearpage
+\phantomsection
+\addcontentsline{toc}{chapter}{Bibliography}
+\markboth{Bibliography}{}
+\bibliographystyle{unsrt}
+\bibliography{references}
+
+\end{document}

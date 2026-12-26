@@ -144,10 +144,153 @@ services:
       - experiment-results:/results
     networks: [syncdesk]
 
+  # ---------------------------------------------------------------------------
+  # Hybrid WAN/LAN Multi-Replica CRDT Benchmark Testbed (1 Cloud + 3 Staff)
+  # ---------------------------------------------------------------------------
+  cloud-manager:
+    profiles: ["benchmark"]
+    image: syncdeskfrontenddevelopment-benchmark-node:local
+    container_name: syncdesk-cloud-manager
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: benchmark-node
+    init: true
+    stop_grace_period: 5s
+    cap_add:
+      - NET_ADMIN
+    environment:
+      BACKEND_HOST: 0.0.0.0
+      BACKEND_PORT: 8787
+      BACKEND_REPLICA_ID: cloud-manager
+      REPLICA_ROLE: cloud-manager
+      WAN_SUBNET_PREFIX: "172.28.10."
+      LAN_SUBNET_PREFIX: "172.28.20."
+    ports:
+      - "127.0.0.1:${CLOUD_MANAGER_PORT:-18880}:8787"
+    volumes:
+      - cloud-manager-data:/var/lib/syncdesk
+    networks:
+      syncdesk_mgmt:
+        ipv4_address: 172.28.30.10
+      syncdesk_wan:
+        ipv4_address: 172.28.10.10
+
+  staff-replica-1:
+    profiles: ["benchmark"]
+    image: syncdeskfrontenddevelopment-benchmark-node:local
+    container_name: syncdesk-staff-replica-1
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: benchmark-node
+    init: true
+    stop_grace_period: 5s
+    cap_add:
+      - NET_ADMIN
+    environment:
+      BACKEND_HOST: 0.0.0.0
+      BACKEND_PORT: 8787
+      BACKEND_REPLICA_ID: staff-replica-1
+      REPLICA_ROLE: staff-replica
+      WAN_SUBNET_PREFIX: "172.28.10."
+      LAN_SUBNET_PREFIX: "172.28.20."
+    ports:
+      - "127.0.0.1:${STAFF_REPLICA_1_PORT:-18881}:8787"
+    volumes:
+      - staff-replica-1-data:/var/lib/syncdesk
+    networks:
+      syncdesk_mgmt:
+        ipv4_address: 172.28.30.11
+      syncdesk_wan:
+        ipv4_address: 172.28.10.11
+      syncdesk_lan:
+        ipv4_address: 172.28.20.11
+
+  staff-replica-2:
+    profiles: ["benchmark"]
+    image: syncdeskfrontenddevelopment-benchmark-node:local
+    container_name: syncdesk-staff-replica-2
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: benchmark-node
+    init: true
+    stop_grace_period: 5s
+    cap_add:
+      - NET_ADMIN
+    environment:
+      BACKEND_HOST: 0.0.0.0
+      BACKEND_PORT: 8787
+      BACKEND_REPLICA_ID: staff-replica-2
+      REPLICA_ROLE: staff-replica
+      WAN_SUBNET_PREFIX: "172.28.10."
+      LAN_SUBNET_PREFIX: "172.28.20."
+    ports:
+      - "127.0.0.1:${STAFF_REPLICA_2_PORT:-18882}:8787"
+    volumes:
+      - staff-replica-2-data:/var/lib/syncdesk
+    networks:
+      syncdesk_mgmt:
+        ipv4_address: 172.28.30.12
+      syncdesk_wan:
+        ipv4_address: 172.28.10.12
+      syncdesk_lan:
+        ipv4_address: 172.28.20.12
+
+  staff-replica-3:
+    profiles: ["benchmark"]
+    image: syncdeskfrontenddevelopment-benchmark-node:local
+    container_name: syncdesk-staff-replica-3
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: benchmark-node
+    init: true
+    stop_grace_period: 5s
+    cap_add:
+      - NET_ADMIN
+    environment:
+      BACKEND_HOST: 0.0.0.0
+      BACKEND_PORT: 8787
+      BACKEND_REPLICA_ID: staff-replica-3
+      REPLICA_ROLE: staff-replica
+      WAN_SUBNET_PREFIX: "172.28.10."
+      LAN_SUBNET_PREFIX: "172.28.20."
+    ports:
+      - "127.0.0.1:${STAFF_REPLICA_3_PORT:-18883}:8787"
+    volumes:
+      - staff-replica-3-data:/var/lib/syncdesk
+    networks:
+      syncdesk_mgmt:
+        ipv4_address: 172.28.30.13
+      syncdesk_wan:
+        ipv4_address: 172.28.10.13
+      syncdesk_lan:
+        ipv4_address: 172.28.20.13
+
 networks:
   syncdesk:
     name: syncdesk
     driver: bridge
+  syncdesk_mgmt:
+    name: syncdesk_mgmt
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.30.0/24
+  syncdesk_wan:
+    name: syncdesk_wan
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.10.0/24
+  syncdesk_lan:
+    name: syncdesk_lan
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.20.0/24
 
 volumes:
   syncdesk-backend-data:
@@ -155,3 +298,7 @@ volumes:
   replica-b-data:
   replica-c-data:
   experiment-results:
+  cloud-manager-data:
+  staff-replica-1-data:
+  staff-replica-2-data:
+  staff-replica-3-data:

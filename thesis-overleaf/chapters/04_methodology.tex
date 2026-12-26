@@ -1,0 +1,161 @@
+% thesis-overleaf/chapters/04_methodology.tex
+% Chapter 4 — Experimental Methodology and Evaluation Setup
+% Cleaned LaTeX (zero raw backticks or unescaped underscores) aligned to specification guide Chapter 4.
+
+\chapter{Experimental Methodology and Evaluation Setup}
+\label{chap:methodology}
+
+\section{Evaluation Objectives}
+\label{sec:eval-objectives}
+
+The experimental evaluation measures whether the proposed $\delta$-state Observed-Remove Set ($\delta$-OR-Set) with causal-stability garbage collection and monotonic membership epoch eviction bounds persistent metadata and wire bandwidth without violating Strong Eventual Consistency (SEC). Rather than relying on abstract operation counts, the evaluation tests three falsifiable systems hypotheses derived from the architectural invariants of Chapter~\ref{chap:architecture}:
+
+\begin{itemize}
+  \item \textbf{Hypothesis H1 ($\delta$-Group Wire Bandwidth Compression):} Under intermittent WAN connectivity (Schedules~A and~B) and identical mutation sequences, per-neighbor delta-group coalescing ($\Delta_{i \to j} = \bigsqcup_{k=a}^{b} \delta_k$) lowers mean payload size per synchronization exchange ($\mathrm{KB}/\delta$) and cumulative wire traffic ($\mathrm{KB}_{\mathrm{total}}$) compared with state-based CvRDT OR-Set anti-entropy (\texttt{cvrdt-orset-full}), while preserving 100\% of concurrent additions against the uncollected CRDT ground truth (unlike clock-biased \texttt{client-server-lww}).
+
+  \item \textbf{Hypothesis H2 (Bounded Deletion Metadata without Resurrection):} Under sustained insertion and deletion churn, causal-stability compaction (\texttt{collect\_garbage}) reduces persistent tombstone storage $|R_i|$ from $\Theta(D)$ bytes in uncollected $\delta$-OR-Set (\texttt{delta-orset-no-gc}) to zero active tombstone bytes once all active members acknowledge the removal cut, leaving only an $O(|M_i| + |E_i|)$ collected-frontier vector $F_i$ and producing zero element resurrections under out-of-order or delayed pre-GC packet replay.
+
+  \item \textbf{Hypothesis H3 (Liveness Recovery and Fencing under Epoch Eviction):} When an active replica $k \in M_i$ suffers extended isolation exceeding the administrative lease timeout $\tau_{\mathrm{evict}}$ (Schedule~C), causal-stability reclamation stalls while $k$ remains in $M_i$; executing $\textsc{epoch\_evict}(\mathcal{S}_i, k)$ advances $\varepsilon_i \to \varepsilon_i + 1$, restores tombstone reclamation across surviving members $M_i \setminus \{k\}$, and deterministically fences 100\% of late packets subsequently transmitted by $k$ (\texttt{evicted\_sender} or \texttt{stale\_epoch}).
+\end{itemize}
+
+Each trial enforces a binary correctness gate prior to performance aggregation: if surviving active replicas fail to reach identical SHA-256 canonical state hashes within the trial timeout, diverge from the uncollected ground-truth reference set, or resurrect a causally deleted item, the benchmark runner marks the trial as failed and exits with a non-zero status code.
+
+\section{Benchmark Testbed and Emulation Environment}
+\label{sec:testbed-architecture}
+
+To isolate local store synchronization from wide-area uplink failures, the testbed deploys four containerized Node.js~22 replica daemons (\texttt{benchmarks/replica-node-server.ts}) orchestrated via Docker Compose across two data-plane Linux bridge subnets plus an out-of-band orchestration bridge (\texttt{syncdesk\_mgmt}, \texttt{172.28.30.0/24}, used solely by the host runner to inject local offline mutations and poll memory telemetry while data-plane bridges are severed):
+\begin{enumerate}
+  \item \textbf{Cloud Server / Manager (\texttt{cloud-manager}):} A single authoritative hub and remote back-office replica attached on the data plane exclusively to the wide-area bridge \texttt{syncdesk\_wan} (\texttt{172.28.10.10/24}).
+  \item \textbf{Store Staff Replicas (\texttt{staff-replica-1}, \texttt{staff-replica-2}, \texttt{staff-replica-3}):} Three dual-homed point-of-sale replicas attached simultaneously to \texttt{syncdesk\_wan} (\texttt{172.28.10.11}--\texttt{13/24}) for cloud synchronization and to a private store-local bridge \texttt{syncdesk\_lan} (\texttt{172.28.20.11}--\texttt{13/24}) that excludes \texttt{cloud-manager}.
+\end{enumerate}
+
+Figure~\ref{fig:docker-testbed} depicts the complete three-bridge testbed layout with host control port mappings (\texttt{127.0.0.1:18880--18883}).
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  node distance=1.0cm and 1.1cm,
+  runner/.style={draw=black!75, thick, rounded corners=3pt, align=center, font=\footnotesize, minimum width=5.6cm, minimum height=0.85cm, fill=gray!12},
+  nodebox/.style={draw=skikdaSlate, thick, rounded corners=3pt, align=center, font=\scriptsize, minimum width=2.85cm, minimum height=1.15cm, fill=blue!6},
+  mgmtline/.style={thin, dotted, color=black!65, <->},
+  wanline/.style={thick, color=skikdaAccent, <->},
+  lanline/.style={thick, dashed, color=barGc, <->}
+]
+  \node[runner] (orch) {\textbf{Host Benchmark Runner} (\texttt{run-benchmarks.ts})\\Controls \texttt{netem-faults.sh} \& collects CSV/JSON logs};
+
+  \node[nodebox, below left=1.15cm and 0.6cm of orch] (cm) {\textbf{\texttt{cloud-manager}}\\\texttt{:18880}\\WAN \texttt{.10.10}};
+  \node[nodebox, right=0.55cm of cm] (r1) {\textbf{\texttt{staff-replica-1}}\\\texttt{:18881}\\WAN \texttt{.10.11} | LAN \texttt{.20.11}};
+  \node[nodebox, right=0.55cm of r1] (r2) {\textbf{\texttt{staff-replica-2}}\\\texttt{:18882}\\WAN \texttt{.10.12} | LAN \texttt{.20.12}};
+  \node[nodebox, right=0.55cm of r2] (r3) {\textbf{\texttt{staff-replica-3}}\\\texttt{:18883}\\WAN \texttt{.10.13} | LAN \texttt{.20.13}};
+
+  \node[draw=skikdaAccent, rounded corners=2pt, font=\scriptsize\bfseries, text=skikdaAccent, fill=red!4, minimum width=13.2cm, minimum height=0.58cm, anchor=north west] (wanbus) at ([yshift=-0.55cm]cm.south west) {\texttt{syncdesk\_wan} Bridge (\texttt{172.28.10.0/24}) --- Shaped by \texttt{tc netem} / Disconnected for WAN Cuts};
+
+  \node[draw=barGc, rounded corners=2pt, font=\scriptsize\bfseries, text=barGc, fill=blue!4, minimum width=9.65cm, minimum height=0.58cm, anchor=north east] (lanbus) at ([yshift=-0.52cm]wanbus.south east) {\texttt{syncdesk\_lan} Bridge (\texttt{172.28.20.0/24}) --- Staff-Only Peer Gossip};
+
+  \draw[mgmtline] (orch.south) -- (cm.north);
+  \draw[mgmtline] (orch.south) -- (r1.north);
+  \draw[mgmtline] (orch.south) -- (r2.north);
+  \draw[mgmtline] (orch.south) -- (r3.north);
+
+  \draw[wanline] ([xshift=-0.25cm]cm.south) -- ([xshift=-0.25cm]cm.south |- wanbus.north);
+  \draw[wanline] ([xshift=-0.35cm]r1.south) -- ([xshift=-0.35cm]r1.south |- wanbus.north);
+  \draw[wanline] ([xshift=-0.35cm]r2.south) -- ([xshift=-0.35cm]r2.south |- wanbus.north);
+  \draw[wanline] ([xshift=-0.35cm]r3.south) -- ([xshift=-0.35cm]r3.south |- wanbus.north);
+
+  \begin{scope}[on background layer]
+    \draw[lanline] ([xshift=0.45cm]r1.south) -- ([xshift=0.45cm]r1.south |- lanbus.north);
+    \draw[lanline] ([xshift=0.45cm]r2.south) -- ([xshift=0.45cm]r2.south |- lanbus.north);
+    \draw[lanline] ([xshift=0.45cm]r3.south) -- ([xshift=0.45cm]r3.south |- lanbus.north);
+  \end{scope}
+\end{tikzpicture}
+\caption{Four-container Docker Compose benchmark topology showing the out-of-band orchestration path (\texttt{syncdesk\_mgmt}, dotted), wide-area uplink (\texttt{syncdesk\_wan}, solid red), and store-local peer bridge (\texttt{syncdesk\_lan}, dashed blue).}
+\label{fig:docker-testbed}
+\end{figure}
+
+Each container runs with the \texttt{CAP\_NET\_ADMIN} Linux capability and \texttt{iproute2} installed so the fault controller (\texttt{benchmarks/netem-faults.sh}) attaches queuing disciplines directly to the container's WAN interface (\texttt{172.28.10.0/24}) while leaving \texttt{syncdesk\_lan} unimpaired or independently shaped. When staff replicas exchange deltas peer-to-peer during a WAN blackout, HTTP \texttt{POST /v1/crdt/sync-delta} traffic traverses \texttt{172.28.20.x:8787} over \texttt{syncdesk\_lan}, accumulating coalesced delta-groups for \texttt{cloud-manager} until the WAN uplink heals.
+
+Before executing trials, the controller runs a kernel capability probe (\texttt{netem-faults.sh probe}) verifying that the host Linux kernel exposes the \texttt{sch\_netem} scheduler module (\texttt{CONFIG\_NET\_SCH\_NETEM}). On standard Linux kernels, traffic shaping executes in-kernel via \texttt{tc qdisc replace dev <iface> root netem} paired with \texttt{docker network disconnect} for hard link cuts. On restricted cloud-sandbox kernels compiled without \texttt{sch\_netem}, the controller preserves real Docker bridge disconnections for partitions, applies deterministic delay/jitter/loss impairment at the replica HTTP transport boundary, and records the exact fault mechanism string in every CSV and JSON record so kernel-shaped runs and transport-fallback runs are never conflated.
+
+\section{Network Fault Scenarios and Workloads}
+\label{sec:faults-workloads}
+
+\subsection{Short/Long Disconnections and Network Partitions (Schedules A, B, C)}
+\label{subsec:fault-schedules}
+
+Table~\ref{tab:fault-schedules} defines the three fault schedules implemented by \texttt{benchmarks/netem-faults.sh}:
+
+\begin{table}[htbp]
+\centering
+\caption{Hybrid WAN/LAN network fault schedules executed across the four-node testbed.}
+\label{tab:fault-schedules}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.22}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{1.85cm}>{\raggedright\arraybackslash}p{3.45cm}>{\raggedright\arraybackslash}p{2.7cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{1.65cm}@{}}
+\toprule
+\textbf{Schedule} & \textbf{WAN Uplink Profile} & \textbf{Store LAN Profile} & \textbf{Partition Topology} & \textbf{Hypotheses} \\
+\midrule
+Schedule A & $45 \pm 10$\,ms, 1\% loss & $2 \pm 1$\,ms, 0\% loss & Transient \texttt{cloud-manager} WAN cut & H1, H2 \\
+Schedule B & $180 \pm 60$\,ms, 12\% loss, 2\% dup, 5\% reorder & $2$--$15$\,ms, 0--4\% loss & Asymmetric \texttt{staff-replica-2} WAN cut + lossy retry cycles & H1, H2 \\
+Schedule C & $50 \pm 10$\,ms, 0\% loss & $2 \pm 1$\,ms, 0\% loss & Full WAN+LAN isolation of \texttt{staff-replica-3} $\to$ \texttt{epoch\_evict} & H2, H3 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{Schedule A (Short WAN Disconnections):} Models routine cellular or ADSL uplink dropouts. After an initial baseline seed synchronized across all four nodes, \texttt{cloud-manager} disconnects from \texttt{syncdesk\_wan}. The three staff terminals continue mutating the catalog and gossiping delta-groups over \texttt{syncdesk\_lan}. When \texttt{syncdesk\_wan} reconnects within the lease window ($\varepsilon = 0$), staff terminals flush their coalesced WAN delta-groups to \texttt{cloud-manager} and invoke \texttt{collect\_garbage}.
+  \item \textbf{Schedule B (Intermittent Outages and Packet Impairment):} Models degraded wireless links exhibiting $180 \pm 60$\,ms delay, 12\% packet loss, 2\% duplication, and 5\% packet reordering, combined with an asymmetric WAN disconnection of \texttt{staff-replica-2}. Mutations propagate transitively across LAN and surviving WAN links before full healing and compaction. (In HTTP-fallback mode, the runner injects $18 \pm 6$\,ms delay and $12\%$ drop retransmission on WAN links and $5 \pm 2$\,ms / $4\%$ drop on the degraded LAN edge.)
+  \item \textbf{Schedule C (Prolonged Isolation and Epoch Eviction):} Isolates \texttt{staff-replica-3} across both \texttt{syncdesk\_wan} and \texttt{syncdesk\_lan}. Surviving nodes (\texttt{cloud-manager}, \texttt{staff-replica-1}, \texttt{staff-replica-2}) execute deletion-heavy churn and verify that \texttt{collect\_garbage} initially reclaims zero post-partition tombstones because $O_i(\texttt{staff-replica-3}, \cdot)$ remains frozen. \texttt{cloud-manager} then invokes \texttt{epoch\_evict("staff-replica-3")}, advancing $\varepsilon : 0 \to 1$, disseminating $\delta_{\mathrm{epoch}}$, and unblocking \texttt{collect\_garbage}. Finally, \texttt{staff-replica-3} reconnects and pushes an offline epoch-0 mutation, verifying deterministic rejection by surviving nodes.
+\end{itemize}
+
+\subsection{Concurrent Mutation Workloads}
+\label{subsec:workloads}
+
+To guarantee paired repeatability across engines, a linear congruential generator (LCG, $X_{n+1} = (1664525 X_n + 1013904223) \bmod 2^{32}$) parameterized by deterministic cell-paired seed $s_{c,t} = s_0 + 1000c + 17t$ drives SKU additions and removals across three workload profiles in \texttt{benchmarks/run-benchmarks.ts}:
+\begin{enumerate}
+  \item \textbf{W1 — Balanced Retail Churn (\texttt{W1-balanced-churn}):} $12$ operations per phase per node over an $18$-SKU active pool with deletion probability $\rho_{\mathrm{del}} = 0.45$, modeling steady daily item updates and stock-out removals.
+  \item \textbf{W2 — Deletion-Heavy Clearance (\texttt{W2-deletion-heavy}):} $16$ operations per phase per node over a $14$-SKU pool with $\rho_{\mathrm{del}} = 0.70$, maximizing tombstone-to-live-element ratio $D / N_{\mathrm{live}}$ to stress H2 reclamation.
+  \item \textbf{W3 — Offline Promotional Burst (\texttt{W3-offline-burst}):} $20$ operations per phase per node over a $24$-SKU pool with $\rho_{\mathrm{del}} = 0.50$, stressing per-peer delta-group coalescing during prolonged WAN blackouts.
+\end{enumerate}
+
+\section{Evaluation Metrics}
+\label{sec:eval-metrics}
+
+The runner records four metric families into timestamped raw artifacts under \texttt{benchmarks/logs/} (\texttt{benchmark-metrics-<runId>.csv} and \texttt{benchmark-run-<runId>.json} linked by SHA-256 digest):
+\begin{itemize}
+  \item \textbf{Post-Fault Convergence Latency ($T_{\mathrm{conv}}$, ms):} Monotonic wall-clock time measured via \texttt{performance.now()} from fault recovery (or \texttt{epoch\_evict} invocation in Schedule~C) until all surviving active replicas expose identical SHA-256 visible-set hashes. Summarized via sample mean, median ($p_{50}$), and 95th percentile ($p_{95}$).
+  \item \textbf{Byte-Level State and Tombstone Footprint (Bytes):} Exact UTF-8 serialized byte lengths of full state $|\mathcal{S}_i|$, active dot map $|A_i|$, tombstone map $|R_i|$, causal context $|V_i|$, and collected frontier $|F_i|$, paired with Node.js V8 heap usage (\texttt{process.memoryUsage().heapUsed} and peak heap delta).
+  \item \textbf{Wire Bandwidth Efficiency ($\mathrm{KB}/\delta$ and $\mathrm{KB}_{\mathrm{total}}$):} Exact UTF-8 request and reply payload bytes summed across all HTTP sync calls, normalized per transmitted delta envelope as $\mathrm{KB}/\delta = B_{\mathrm{sent}} / (1024 \cdot N_{\delta})$.
+  \item \textbf{Safety and Fencing Counters:} Active dot count, retained tombstone count, cumulative purged tombstones, resurrection violation boolean against the uncollected ground-truth OR-Set, final epoch $\varepsilon$, and count of fenced stale packets.
+\end{itemize}
+
+\section{Baseline Systems for Comparison}
+\label{sec:eval-baselines}
+
+Each $(\text{Schedule}, \text{Workload}, \text{Seed})$ cell executes identically across four active synchronization engines in the Docker testbed:
+\begin{enumerate}
+  \item \texttt{delta-orset-gc}: The complete Chapter~\ref{chap:architecture} protocol ($\delta$-OR-Set + per-peer delta-group coalescing + \texttt{collect\_garbage} + \texttt{epoch\_evict}).
+  \item \texttt{delta-orset-no-gc}: An ablation baseline identical to \texttt{delta-orset-gc} with \texttt{collect\_garbage} disabled, isolating the exact storage cost of retained tombstones.
+  \item \texttt{cvrdt-orset-full}: A classical state-based OR-Set shipping the complete state tuple $(V_i, A_i, R_i)$ on every synchronization request, isolating the wire bandwidth savings of $\delta$-group transmission.
+  \item \texttt{client-server-lww}: An HLC-ordered Last-Writer-Wins Element-Set synchronizing exclusively through the authoritative \texttt{cloud-manager} hub without peer-to-peer LAN gossip.
+\end{enumerate}
+
+Dynamic binary-envelope adapters for \textbf{Yjs} (\texttt{YjsSetBaselineAdapter}) and \textbf{Automerge~2.x} (\texttt{AutomergeSetBaselineAdapter}) are implemented and contract-tested in \texttt{src/backend/baseline/hybridAdapters.ts}. Both adapters remain gated on optional npm package installation (\texttt{yjs}, \texttt{@automerge/automerge}) so the repository lockfile stays frozen pending final supervisor sign-off on external dependency scope.
+
+\section{Threats to Validity}
+\label{sec:threats-to-validity}
+
+\subsection{Internal Validity}
+\label{subsec:internal-validity}
+
+Co-locating four Docker containers on a single host introduces shared CPU scheduling and kernel bridge loopback speedups absent on physically separated hardware. Consequently, absolute convergence latencies ($T_{\mathrm{conv}}$) reflect relative protocol round-trip and serialization overhead rather than physical cellular radio propagation. Node.js V8 \texttt{heapUsed} measurements also fluctuate with asynchronous background mark-sweep garbage collection; to prevent allocator noise from obscuring CRDT metadata growth, H2 evaluation relies primarily on deterministic UTF-8 serialized byte measurements ($|R_i|$, $|F_i|$, $|\mathcal{S}_i|$) alongside V8 heap telemetry. On virtualized container hosts lacking the \texttt{sch\_netem} kernel module, the runner probes kernel support before execution and records fallback HTTP-impairment provenance explicitly in every row.
+
+\subsection{External Validity}
+\label{subsec:external-validity}
+
+The testbed models a single retail branch (three staff terminals plus one cloud manager). Multi-branch deployments involving dozens of concurrent terminals increase the size of the peer observation matrix $O_i$ quadratically ($O(|M_i| \cdot |\mathcal{I}_{\mathrm{seen}}|)$) in local memory, although outbound delta payloads omit $O_i$ and scale linearly as $O(|M_i| + |E_i|)$. Synthetic SKU identifiers (\texttt{sku-000}--\texttt{sku-023}) represent compact catalog keys; production records carrying embedded product images would shift absolute payload sizes upward, though catalog media in offline-first PWAs is normally content-addressed separately from CRDT set membership metadata.
+
+\subsection{Construct Validity}
+\label{subsec:construct-validity}
+
+All four engines serialize wire envelopes as UTF-8 JSON over HTTP/1.1 to maintain identical serialization framing across baselines. Replacing JSON with binary varint or CBOR encoding—as used natively by Yjs and Automerge—would reduce absolute $\mathrm{KB}/\delta$ constants across all four engines by a constant encoding factor, without altering the asymptotic separation between $O(|\Delta|)$ delta-groups and $O(|\mathcal{S}_i|)$ full-state transfers or between $\Theta(D)$ tombstones and $O(|M_i| + |E_i|)$ collected frontiers. Schedule~C triggers \texttt{epoch\_evict} deterministically from \texttt{cloud-manager} once isolation is established; distributed production deployments require pairing \texttt{epoch\_evict} with an authenticated administrative lease or server-signed epoch certificate so transient clock drift on an unprivileged staff terminal cannot trigger premature peer eviction.

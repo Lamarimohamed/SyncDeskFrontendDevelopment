@@ -1,0 +1,22 @@
+% thesis-overleaf/chapters/00_general_introduction.tex
+% Grounded in Graduation.docx Page 2 and master_thesis_specification_scientific_writing_guide.md Section 6.
+% Starts on Arabic Page 1 matching BOUROUBI-CHAREF-MASTER2-RSE.pdf.
+
+\phantomsection
+\addcontentsline{toc}{chapter}{General Introduction}
+\markboth{General Introduction}{}
+
+\chapter*{General Introduction}
+
+\setstretch{1.5}
+
+Modern software systems assume continuous network availability, yet physical network links fail regularly. Spotty mobile coverage, intermittent ADSL uplinks, cloud outages, and store-level disconnections stop centralized client-server systems from accepting writes the moment connectivity drops. When a central server becomes unreachable, clients either block local updates, lock out operators, or discard offline changes. To keep edge deployments operational, distributed systems adopt \emph{Local-First} architectures~\cite{kleppmann2019localfirst}: each node maintains a local replica, commits writes with zero wide-area latency, and synchronizes state asynchronously when links return.
+
+Local autonomy introduces a reconciliation problem. When independent devices edit shared data in isolation, their local states diverge and must converge deterministically upon reconnection without a central lock manager. Conflict-Free Replicated Data Types (CRDTs)~\cite{shapiro2011crdt} resolve this requirement by guaranteeing \emph{Strong Eventual Consistency} (SEC). Any two replicas that observe the same unordered set of updates derive the exact same visible state regardless of packet ordering or duplication.
+
+That convergence guarantee carries a structural storage cost. To distinguish concurrent insertions from deletions and to track causality across isolated nodes, CRDTs preserve historical metadata. Version vectors record per-replica counters, and every deletion in an Observed-Remove Set (OR-Set) leaves behind a permanent \emph{tombstone}. Under repeated promotional updates and item removals, cumulative tombstones grow linearly with total deletions and eventually exceed the size of the live dataset itself. On memory-constrained terminals and metered wide-area links, this metadata inflation raises serialization cost, checkpoint latency, and bootstrap payload size until historical records dominate useful traffic.
+
+The cost becomes acute in \emph{hybrid network environments}, where co-located nodes alternate between high-latency Wide Area Networks (WANs), fast store-local Local Area Networks (LANs), and complete offline isolation. Shipping full state snapshots or uncompacted logs over degraded WAN links wastes bandwidth and slows convergence. Local LAN gossip keeps store peers aligned during WAN outages, yet partial exchanges across shifting topologies still require strict causal bookkeeping so delayed packets cannot resurrect deleted items.
+
+This thesis examines how to retain full offline write availability and Strong Eventual Consistency while bounding persistent deletion metadata and synchronization bandwidth. The proposed protocol combines a \emph{Delta-State Observed-Remove Set} ($\delta$-OR-Set)~\cite{almeida2018delta}, which exchanges minimal coalesced state fragments rather than full snapshots, with \emph{causal-stability garbage collection}~\cite{baquero2017making} and monotonic \emph{membership epoch eviction}. Active replicas collect stable tombstones once every member acknowledges the covering removal event, retain an $O(|M_i| + |E_i|)$ collected-frontier vector to reject delayed pre-collection payloads, and evict permanently isolated nodes to preserve reclamation liveness. We evaluate the implemented TypeScript and Node.js protocol inside a four-node Docker Compose topology across three hybrid WAN/LAN fault schedules, measuring convergence latency, serialized metadata bytes, wire bandwidth per delta, and safety against element resurrection.
+\clearpage

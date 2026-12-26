@@ -1,0 +1,315 @@
+% thesis-overleaf/chapters/03_architecture.tex
+% Chapter 3 — System Architecture and Proposed Protocol
+% Full chapter aligned to specification guide Section 4 (Chapter 3) and src/backend/crdt/{types,orSet}.ts.
+
+\chapter{System Architecture and Proposed Protocol}
+\label{chap:architecture}
+
+\section{System Requirements and Design Invariants}
+\label{sec:sys-requirements}
+
+A synchronization layer for intermittent-connectivity retail and edge systems must satisfy four functional and safety requirements before performance optimization begins:
+\begin{enumerate}
+  \item \textbf{Non-Blocking Offline Availability:} Local \textsc{add}, \textsc{remove}, and \textsc{lookup} calls terminate in $O(|A_i(x)| + |R_i(x)|)$ time without contacting remote servers or waiting for consensus quorums.
+  \item \textbf{Strong Eventual Consistency (Add-Wins Semantics):} Any pair of active replicas incorporating the same unordered set of mutations yields identical observable set membership, preserving concurrent additions against concurrent removals without physical clock assumptions.
+  \item \textbf{Bounded Post-GC Metadata and Zero Resurrection:} Reclaiming a causally stable tombstone $(d_a, d_r)$ removes both the tombstone entry and its covered add-dot while leaving only an $O(|M_i| + |E_i|)$ collected-frontier vector $F_i$. Delayed pre-collection packets must never resurrect purged elements.
+  \item \textbf{Reclamation Liveness under Replica Attrition:} Permanently offline or lost terminals must not stall tombstone reclamation forever; an explicit epoch eviction transition removes the unreachable identity from $M_i$ and fences all subsequent messages carrying that identity or an outdated epoch.
+\end{enumerate}
+
+The companion retail demonstrator in the repository also enforces non-negative inventory balances using token-based escrowed stock rights~\cite{balegas2015putting} (\texttt{EscrowedStock}). We keep catalog membership ($\delta$-OR-Set) cleanly decoupled from numeric escrow accounting so the formal analysis in Sections~\ref{sec:delta-orset-formalism} and~\ref{sec:causal-stability-gc-eviction} isolates set metadata inflation without confounding factors.
+
+\section{Hybrid Synchronization Architecture}
+\label{sec:hybrid-arch}
+
+The protocol operates across a two-tier \emph{Hybrid WAN/LAN topology} consisting of one central cloud hub (\texttt{cloud-manager}) and multiple co-located store replicas (\texttt{staff-replica-1}, \dots, \texttt{staff-replica-n}). Figure~\ref{fig:hybrid-arch} illustrates both communication planes.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  node distance=1.3cm and 1.6cm,
+  cloudbox/.style={draw=skikdaSlate, line width=1pt, rounded corners=4pt, align=center, font=\footnotesize, minimum width=4.1cm, minimum height=1.25cm, fill=blue!6},
+  staffbox/.style={draw=skikdaSlate, line width=0.9pt, rounded corners=3pt, align=center, font=\footnotesize, minimum width=3.1cm, minimum height=1.2cm, fill=gray!8},
+  wanarrow/.style={-{Latex[length=2.2mm]}, thick, color=skikdaAccent, <->},
+  lanarrow/.style={-{Latex[length=2mm]}, thick, color=barGc, dashed, <->}
+]
+  \node[cloudbox] (cloud) {\textbf{\texttt{cloud-manager}}\\Authoritative WAN Hub\\(\texttt{172.28.10.10:8787})};
+
+  \node[staffbox, below=1.85cm of cloud] (s2) {\textbf{\texttt{staff-replica-2}}\\\texttt{WAN .12} | \texttt{LAN .12}\\Buffer $\Delta_{2 \to j}$};
+  \node[staffbox, left=1.2cm of s2] (s1) {\textbf{\texttt{staff-replica-1}}\\\texttt{WAN .11} | \texttt{LAN .11}\\Buffer $\Delta_{1 \to j}$};
+  \node[staffbox, right=1.2cm of s2] (s3) {\textbf{\texttt{staff-replica-3}}\\\texttt{WAN .13} | \texttt{LAN .13}\\Buffer $\Delta_{3 \to j}$};
+
+  \begin{scope}[on background layer]
+    \node[draw=barGc!60, dashed, rounded corners=6pt, inner xsep=10pt, inner ysep=16pt, fit=(s1)(s2)(s3), fill=blue!2] (lanbox) {};
+  \end{scope}
+  \node[font=\scriptsize\bfseries, color=barGc, anchor=north] at ([yshift=-4pt]lanbox.south) {Store LAN Bridge (\texttt{syncdesk\_lan}, \texttt{172.28.20.0/24}) --- Active During WAN Outages};
+
+  \draw[wanarrow] (cloud.south west) -- node[left, font=\scriptsize, xshift=-2pt] {WAN HTTP} (s1.north);
+  \draw[wanarrow] (cloud.south) -- node[right, font=\scriptsize] {\texttt{/v1/crdt/sync-delta}} (s2.north);
+  \draw[wanarrow] (cloud.south east) -- node[right, font=\scriptsize, xshift=2pt] {WAN HTTP} (s3.north);
+
+  \draw[lanarrow] (s1.east) -- (s2.west);
+  \draw[lanarrow] (s2.east) -- (s3.west);
+  \draw[lanarrow] (s1.south east) to[bend right=12] (s3.south west);
+\end{tikzpicture}
+\caption{Hybrid WAN/LAN synchronization architecture. Solid red edges carry wide-area delta-groups over \texttt{syncdesk\_wan}; dashed blue edges carry peer-to-peer store gossip over \texttt{syncdesk\_lan} when the cloud uplink fails.}
+\label{fig:hybrid-arch}
+\end{figure}
+
+Each replica maintains a \emph{per-neighbor delta-group buffer} $\Delta_{i \to j}$ keyed by active peer $j \in M_i \setminus \{i\}$. Local mutations generated at replica $i$ join into $\Delta_{i \to j}$ for every peer $j$, and accepted remote mutations from sender $s$ forward transitively into $\Delta_{i \to j}$ for every $j \neq s$. Separating buffers by destination solves a subtle hybrid-topology failure mode: if \texttt{staff-replica-1} exchanges updates with \texttt{staff-replica-2} over \texttt{syncdesk\_lan} during a WAN blackout, clearing $\Delta_{1 \to 2}$ does not discard $\Delta_{1 \to \text{cloud}}$. Once WAN connectivity resumes, the store replicas flush their coalesced delta-groups $\Delta_{i \to \text{cloud}}$ to \texttt{cloud-manager} in a single HTTP \texttt{POST} per neighbor.
+
+\section{Delta-State Observed-Remove Set Design}
+\label{sec:delta-orset-formalism}
+
+\subsection{Internal State Representation}
+\label{subsec:state-representation}
+
+Let $\mathcal{I}$ denote a countable universe of unique replica identifiers, $\mathcal{X}$ denote a finite or countable payload domain, and $\mathcal{D} = \mathcal{I} \times \mathbb{N}^{+}$ denote the set of unique causal dots $d = (r, c)$, where $r \in \mathcal{I}$ identifies the originating replica and $c \in \mathbb{N}^{+}$ is a monotonically increasing per-replica sequence number. Each replica $i \in \mathcal{I}$ maintains an internal state tuple:
+\begin{equation}
+  \mathcal{S}_i = (V_i,\; A_i,\; R_i),
+  \label{eq:replica-state}
+\end{equation}
+whose components satisfy the following structural definitions:
+\begin{align}
+  V_i &= \bigl(v_i,\; O_i,\; F_i,\; \varepsilon_i,\; M_i,\; E_i\bigr), \label{eq:causal-context} \\
+  A_i &: \mathcal{X} \to \mathcal{P}_{\mathrm{fin}}(\mathcal{D}), \label{eq:active-map} \\
+  R_i &: \mathcal{X} \to \mathcal{P}_{\mathrm{fin}}(\mathcal{D} \times \mathcal{D}). \label{eq:tombstone-map}
+\end{align}
+
+In Equation~\eqref{eq:causal-context}, $V_i$ encapsulates the causal and membership context of replica $i$:
+\begin{itemize}
+  \item $v_i : \mathcal{I} \to \mathbb{N}$ is the local version vector mapping each origin $r \in \mathcal{I}$ to the highest dot counter observed at $i$, with $v_i(r) = 0$ for unseen origins;
+  \item $O_i : M_i \times \mathcal{I} \to \mathbb{N}$ is the peer observation matrix where $O_i(j, r)$ stores the highest counter for origin $r$ acknowledged by active peer $j \in M_i$;
+  \item $F_i : \mathcal{I} \to \mathbb{N}$ is the collected causal frontier recording, per origin $r$, the maximum remove-dot counter purged by garbage collection;
+  \item $\varepsilon_i \in \mathbb{N}$ is the monotonically non-decreasing membership epoch;
+  \item $M_i \subset \mathcal{I}$ is the finite non-empty active membership set at epoch $\varepsilon_i$ ($i \in M_i$), and $E_i \subset \mathcal{I}$ is the accumulated set of evicted replica identifiers such that $M_i \cap E_i = \emptyset$.
+\end{itemize}
+
+In Equation~\eqref{eq:active-map}, $A_i(x)$ stores the active add-dots witnessing insertions of element $x \in \mathcal{X}$. In Equation~\eqref{eq:tombstone-map}, $R_i(x)$ stores tombstone pairs $(d_a, d_r)$ associating a removed add-dot $d_a \in \mathcal{D}$ with a covering remove-dot $d_r \in \mathcal{D}$. When multiple concurrent removals target the same $d_a$, $R_i(x)$ retains a deterministic maximum covering dot under the total lexicographic order $(r_1, c_1) \preceq (r_2, c_2) \iff (c_1 < c_2) \lor (c_1 = c_2 \land r_1 \le_{\mathrm{lex}} r_2)$:
+\begin{equation}
+  \forall x \in \mathcal{X},\; \forall (d_a, d_r), (d_a, d_r') \in R_i(x) : d_r = d_r'.
+  \label{eq:unique-covering-dot}
+\end{equation}
+
+The externally visible set at replica $i$ contains every element possessing at least one untombstoned add-dot:
+\begin{equation}
+  \mathsf{lookup}(\mathcal{S}_i) = \bigl\{\, x \in \mathrm{dom}(A_i) \;\big|\; \exists d_a \in A_i(x) : \nexists d_r \in \mathcal{D},\; (d_a, d_r) \in R_i(x) \,\bigr\}.
+  \label{eq:lookup}
+\end{equation}
+Concurrent $\mathsf{add}(x)$ and $\mathsf{remove}(x)$ operations therefore exhibit add-wins semantics: a removal tombstones only the subset of add-dots present in $A_i(x)$ at invocation time, leaving concurrent add-dots uncovered.
+
+\subsection{Element Addition, Removal, and Delta Generation}
+\label{subsec:delta-mutators}
+
+Delta-mutators produce incremental state fragments $\delta = (V_\delta, A_\delta, R_\delta)$ drawn from the same state space as $\mathcal{S}_i$. Rather than transmitting $\mathcal{S}_i$ in full, replica $i$ ships $\delta$ (or a joined delta-group $\Delta = \bigsqcup_{k} \delta_k$) to peers over intermittent links.
+
+\begin{algorithm}[htbp]
+\caption{Local Delta Mutators: \texttt{add} and \texttt{remove}}
+\label{alg:delta-mutators}
+\begin{algorithmic}[1]
+\Function{add}{$\mathcal{S}_i, x$}
+  \State $(V_i, A_i, R_i) \gets \mathcal{S}_i$
+  \State $c \gets \max\bigl(v_i(i), F_i(i)\bigr) + 1$;\quad $v_i(i) \gets c$;\quad $O_i(i, i) \gets c$
+  \State $d_a \gets (i, c)$
+  \State $A_i(x) \gets A_i(x) \cup \{d_a\}$
+  \State $V_\delta \gets \bigl(v_i,\; \emptyset,\; F_i,\; \varepsilon_i,\; M_i,\; E_i\bigr)$
+  \State $A_\delta \gets \{x \mapsto \{d_a\}\}$;\quad $R_\delta \gets \emptyset$
+  \State \Return $\bigl((V_i, A_i, R_i),\; (V_\delta, A_\delta, R_\delta)\bigr)$
+\EndFunction
+\vspace{0.4em}
+\Function{remove}{$\mathcal{S}_i, x$}
+  \State $(V_i, A_i, R_i) \gets \mathcal{S}_i$
+  \State $U \gets \{\, d_a \in A_i(x) \mid \nexists d_r : (d_a, d_r) \in R_i(x) \,\}$
+  \If{$U = \emptyset$}
+    \State \Return $\bigl(\mathcal{S}_i,\; \bot_\delta\bigr)$
+  \EndIf
+  \State $c \gets \max\bigl(v_i(i), F_i(i)\bigr) + 1$;\quad $v_i(i) \gets c$;\quad $O_i(i, i) \gets c$
+  \State $d_r \gets (i, c)$;\quad $T \gets \emptyset$
+  \ForAll{$d_a \in U$}
+    \State $R_i(x) \gets R_i(x) \cup \{(d_a, d_r)\}$
+    \State $T \gets T \cup \{(d_a, d_r)\}$
+  \EndFor
+  \State $V_\delta \gets \bigl(v_i,\; \emptyset,\; F_i,\; \varepsilon_i,\; M_i,\; E_i\bigr)$
+  \State $A_\delta \gets \emptyset$;\quad $R_\delta \gets \{x \mapsto T\}$
+  \State \Return $\bigl((V_i, A_i, R_i),\; (V_\delta, A_\delta, R_\delta)\bigr)$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+Algorithm~\ref{alg:delta-mutators} defines local element insertion and deletion. $\textsc{add}$ allocates a fresh dot $d_a = (i, \max(v_i(i), F_i(i)) + 1)$, inserts $d_a$ into $A_i(x)$, updates self-observation $O_i(i, i)$, and emits a delta carrying $\{x \mapsto \{d_a\}\}$ alongside causal vector $v_i$ (omitting the local matrix $O_i$). $\textsc{remove}$ identifies the set $U$ of currently uncovered add-dots for $x$; if $U$ is empty, it emits the identity delta $\bot_\delta$ requiring no network transmission. Otherwise, it allocates a single remove-dot $d_r$, records $(d_a, d_r)$ for every $d_a \in U$, and emits $\{x \mapsto T\}$.
+
+\subsection{Delta Merge Operations and Causal Verification}
+\label{subsec:merge-delta}
+
+\begin{algorithm}[htbp]
+\caption{Frontier- and Epoch-Guarded Delta Join: \texttt{merge\_delta}}
+\label{alg:merge-delta}
+\begin{algorithmic}[1]
+\Function{merge\_delta}{$\mathcal{S}_i, j, \delta$}
+  \State $(V_i, A_i, R_i) \gets \mathcal{S}_i$;\quad $(V_\delta, A_\delta, R_\delta) \gets \delta$
+  \If{$j \in E_i \;\lor\; \varepsilon_\delta < \varepsilon_i$}
+    \State \Return $(\mathcal{S}_i,\; \mathsf{false})$ \Comment{Fence evicted sender or stale epoch}
+  \EndIf
+  \ForAll{$r \in \mathrm{dom}(F_i)$}
+    \If{$v_\delta(r) < F_i(r)$}
+      \State \Return $(\mathcal{S}_i,\; \mathsf{false})$ \Comment{Reject pre-GC payload behind collected frontier}
+    \EndIf
+  \EndFor
+  \If{$\varepsilon_\delta \ge \varepsilon_i$}
+    \State $\varepsilon_i \gets \varepsilon_\delta$;\quad $E_i \gets E_i \cup E_\delta$;\quad $M_i \gets (M_i \cup M_\delta) \setminus E_i$
+    \ForAll{$k \in E_i$}
+      \State $\mathsf{deleteRow}(O_i, k)$
+    \EndFor
+  \EndIf
+  \ForAll{$x \in \mathrm{dom}(A_\delta)$}
+    \State $A_i(x) \gets A_i(x) \cup A_\delta(x)$
+  \EndFor
+  \ForAll{$x \in \mathrm{dom}(R_\delta)$}
+    \ForAll{$(d_a, d_r) \in R_\delta(x)$}
+      \If{$\exists (d_a, d_r') \in R_i(x)$}
+        \State $R_i(x) \gets \bigl(R_i(x) \setminus \{(d_a, d_r')\}\bigr) \cup \bigl\{\bigl(d_a, \max_{\preceq}(d_r, d_r')\bigr)\bigr\}$
+      \Else
+        \State $R_i(x) \gets R_i(x) \cup \{(d_a, d_r)\}$
+      \EndIf
+    \EndFor
+  \EndFor
+  \State $v_i \gets \max(v_i, v_\delta)$;\quad $F_i \gets \max(F_i, F_\delta)$
+  \If{$j \in M_i$}
+    \State $O_i(j, \cdot) \gets \max\bigl(O_i(j, \cdot),\; v_\delta\bigr)$
+  \EndIf
+  \If{$i \in M_i$}
+    \State $O_i(i, \cdot) \gets \max\bigl(O_i(i, \cdot),\; v_i\bigr)$
+  \EndIf
+  \State \Return $\bigl((V_i, A_i, R_i),\; \mathsf{true}\bigr)$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+Algorithm~\ref{alg:merge-delta} specifies $\textsc{merge\_delta}$. Outbound deltas and joined delta-groups carry the sender's causal vector $v_j$ as $v_\delta$ so the receiver updates $O_i(j, \cdot)$ and checks frontier admissibility in $O(|M_i| + |E_i|)$ space. Lines~3--10 enforce two admission guards prior to mutating state:
+\begin{enumerate}
+  \item \textbf{Epoch and Eviction Fencing:} Any payload originating from an evicted replica $j \in E_i$ or tagged with an outdated epoch $\varepsilon_\delta < \varepsilon_i$ is discarded.
+  \item \textbf{Collected-Frontier Fencing:} Any payload whose sender causal vector $v_\delta$ lags behind $F_i$ on any origin ($v_\delta(r) < F_i(r)$) predates a completed garbage-collection cut and is rejected, preventing re-insertion of purged add-dots while preserving live older add-dots whose covering removals were never issued.
+\end{enumerate}
+
+For admissible deltas, component-wise joins preserve semilattice convergence: $A_i(x)$ joins by set union (associative, commutative, idempotent), $R_i(x)$ resolves colliding add-dots via $\max_{\preceq}$ (a total order forming a join-semilattice), and $v_i, F_i, O_i(j, \cdot)$ advance by element-wise integer maximum. Replaying duplicate deltas or delivering non-evicted deltas in arbitrary permutations therefore yields identical semantic states.
+
+\section{Safe Causal Stability and Garbage Collection Protocol}
+\label{sec:causal-stability-gc-eviction}
+
+\subsection{Causal Context Tracking}
+\label{subsec:causal-context}
+
+Tombstone accumulation degrades storage footprint and anti-entropy serialization latency linearly with cumulative deletions. Discarding a tombstone $(d_a, d_r) \in R_i(x)$ together with its covered add-dot $d_a \in A_i(x)$ is safe only when no active replica in $M_i$ can subsequently emit or retain $d_a$ without knowledge of $d_r$.
+
+Define the stable causal frontier $\mathit{SF}_i : \mathcal{I} \to \mathbb{N}$ at replica $i$ over active membership $M_i$:
+\begin{equation}
+  \mathit{SF}_i(r) = \min_{m \in M_i} O_i(m, r), \qquad \forall r \in \mathcal{I},
+  \label{eq:stable-frontier}
+\end{equation}
+with $O_i(i, r) = v_i(r)$ and $O_i(m, r) = 0$ if replica $i$ has not yet merged a delta-group from member $m \in M_i$. A covering remove-dot $d_r = (r_d, c_d)$ is causally stable at replica $i$ iff every active member has observed at least counter $c_d$ from origin $r_d$:
+\begin{equation}
+  \mathsf{stable}_i(r_d, c_d) \iff c_d \le \mathit{SF}_i(r_d).
+  \label{eq:stability-predicate}
+\end{equation}
+
+\subsection{Stability Detection and Safe Tombstone Reclamation}
+\label{subsec:collect-gc}
+
+When $\mathsf{stable}_i(d_r)$ holds for $(d_a, d_r) \in R_i(x)$ with $d_r = (r_d, c_d)$, replica $i$ deletes $(d_a, d_r)$ from $R_i(x)$, deletes $d_a$ from $A_i(x)$, and advances the collected remove-dot frontier on origin $r_d$:
+\begin{equation}
+  F_i(r_d) \gets \max\bigl(F_i(r_d), c_d\bigr).
+  \label{eq:frontier-advance}
+\end{equation}
+Because $F_i$ stores at most one integer per known remove-dot origin, its persistent footprint is $O(|\mathcal{I}_{\mathrm{seen}}|)$—bounded by $O(|M_i| + |E_i|)$ and independent of total deletion count.
+
+\begin{algorithm}[htbp]
+\caption{Causal-Stability Compaction: \texttt{collect\_garbage}}
+\label{alg:collect-garbage}
+\begin{algorithmic}[1]
+\Function{collect\_garbage}{$\mathcal{S}_i$}
+  \State $(V_i, A_i, R_i) \gets \mathcal{S}_i$;\quad $\mathit{purged} \gets 0$
+  \State $O_i(i, \cdot) \gets \max\bigl(O_i(i, \cdot),\; v_i\bigr)$
+  \ForAll{$x \in \mathrm{dom}(R_i)$}
+    \ForAll{$\bigl(d_a,\; d_r = (r_d, c_d)\bigr) \in R_i(x)$}
+      \If{$\forall m \in M_i : O_i(m, r_d) \ge c_d$}
+        \State $R_i(x) \gets R_i(x) \setminus \{(d_a, d_r)\}$
+        \State $A_i(x) \gets A_i(x) \setminus \{d_a\}$
+        \State $F_i(r_d) \gets \max\bigl(F_i(r_d), c_d\bigr)$
+        \State $\mathit{purged} \gets \mathit{purged} + 1$
+      \EndIf
+    \EndFor
+    \If{$R_i(x) = \emptyset$} \State $\mathsf{deleteKey}(R_i, x)$ \EndIf
+    \If{$A_i(x) = \emptyset$} \State $\mathsf{deleteKey}(A_i, x)$ \EndIf
+  \EndFor
+  \State \Return $\bigl((V_i, A_i, R_i),\; \mathit{purged}\bigr)$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Epoch-Based Fallback for Long-Term Offline Replicas}
+\label{subsec:epoch-eviction}
+
+Under Equation~\eqref{eq:stable-frontier}, a single permanently crashed or decommissioned replica $k \in M_i$ freezes $O_i(k, \cdot)$, holding $\mathit{SF}_i(r)$ constant and stalling tombstone reclamation indefinitely. To restore garbage-collection liveness without violating anti-resurrection safety, Algorithm~\ref{alg:epoch-evict} introduces explicit membership epoch eviction ($\textsc{epoch\_evict}$).
+
+\begin{algorithm}[htbp]
+\caption{Stale-Replica Membership Eviction: \texttt{epoch\_evict}}
+\label{alg:epoch-evict}
+\begin{algorithmic}[1]
+\Function{epoch\_evict}{$\mathcal{S}_i, k$}
+  \State $(V_i, A_i, R_i) \gets \mathcal{S}_i$
+  \If{$k = i \;\lor\; k \notin M_i \;\lor\; |M_i| \le 1$}
+    \State \Return $(\mathcal{S}_i,\; \bot_\delta)$
+  \EndIf
+  \State $\varepsilon_i \gets \varepsilon_i + 1$
+  \State $M_i \gets M_i \setminus \{k\}$;\quad $E_i \gets E_i \cup \{k\}$
+  \State $\mathsf{deleteRow}(O_i, k)$
+  \State $V_\delta \gets \bigl(v_i,\; \emptyset,\; F_i,\; \varepsilon_i,\; M_i,\; E_i\bigr)$
+  \State $\delta_{\mathrm{epoch}} \gets (V_\delta,\; \emptyset,\; \emptyset)$
+  \State \Return $\bigl((V_i, A_i, R_i),\; \delta_{\mathrm{epoch}}\bigr)$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+When administrative policy or lease expiration triggers $\textsc{epoch\_evict}(\mathcal{S}_i, k)$ for a non-local member $k \in M_i$, replica $i$ increments $\varepsilon_i$, transfers $k$ from $M_i$ to the durable eviction set $E_i$, removes row $O_i(k, \cdot)$ so $k$ no longer bounds $\min_{m \in M_i} O_i(m, r)$, and emits an epoch-control delta $\delta_{\mathrm{epoch}}$. Surviving replicas adopting $\varepsilon_i$ fence all late packets from $k$ or prior epochs via Line~3 of Algorithm~\ref{alg:merge-delta}. If the physical device hosting $k$ later returns online, it cannot merge stale state under identity $k$; it must discard its fenced identity, bootstrap a fresh snapshot at epoch $\ge \varepsilon_i$, and rejoin under a newly minted identifier $k' \notin M_i \cup E_i$.
+
+\section{System Implementation}
+\label{sec:sys-implementation}
+
+We implemented the formal specification in strict TypeScript executed natively on Node.js~22 using pure immutable state transitions, preventing hidden mutation aliasing across concurrent requests. Table~\ref{tab:impl-mapping} maps each mathematical component to its repository module.
+
+\begin{table}[htbp]
+\centering
+\caption{One-to-one mapping between Chapter~3 formal artifacts and repository implementation modules.}
+\label{tab:impl-mapping}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.22}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.4cm}>{\raggedright\arraybackslash}p{5.55cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Formal Artifact} & \textbf{Repository Path} & \textbf{Responsibility} \\
+\midrule
+$\mathcal{S}_i, V_i, A_i, R_i$, Contract & \texttt{src/backend/crdt/types.ts} & Readonly TypeScript interfaces matching Eq.~\eqref{eq:replica-state}--\eqref{eq:lookup} and Algorithms~3.1--3.4. \\
+$\textsc{add}, \textsc{remove}, \textsc{merge\_delta}$, GC, Evict & \texttt{src/backend/crdt/orSet.ts} & Pure \texttt{DeltaOrSetEngine}, \texttt{joinDeltas}, \texttt{assertDeltaOrSetInvariants}, plus legacy \texttt{OrSet}. \\
+Baseline Wire Adapters & \texttt{src/backend/baseline/hybridAdapters.ts} & \texttt{ClientServerLwwSetAdapter}, \texttt{DeltaOrSetHybridAdapter}, and dynamic Yjs/Automerge loaders. \\
+Hybrid Node Daemon & \texttt{benchmarks/replica-node-server.ts} & HTTP server with per-peer $\Delta_{i \to j}$ buffers, transitive forwarding, and byte/heap telemetry. \\
+Testbed Orchestrator & \texttt{benchmarks/run-benchmarks.ts} & Paired-seed runner executing Schedules~A--C and exporting SHA-256-linked CSV/JSON logs. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Listing~\ref{lst:delta-contract} shows the pure functional engine signature from \texttt{src/backend/crdt/types.ts}, demonstrating how every algorithmic transition returns an immutable successor state alongside its delta fragment or fencing reason.
+
+\begin{lstlisting}[float=htbp,caption={Core pure functional contract from \texttt{src/backend/crdt/types.ts} mapping Algorithms~3.1--3.4 directly to strict TypeScript types.},label={lst:delta-contract}]
+export interface DeltaOrSetContract<T extends string = string> {
+  lookup(state: DeltaOrSetState<T>): readonly T[]
+  add(localId: ReplicaId, state: DeltaOrSetState<T>, el: T): DeltaMutationOutput<T>
+  remove(localId: ReplicaId, state: DeltaOrSetState<T>, el: T): DeltaMutationOutput<T>
+  mergeDelta(
+    localId: ReplicaId, state: DeltaOrSetState<T>,
+    senderId: ReplicaId, delta: DeltaOrSetState<T>,
+  ): DeltaMergeResult<T>
+  collectGarbage(localId: ReplicaId, state: DeltaOrSetState<T>): GarbageCollectionOutcome<T>
+  epochEvict(
+    localId: ReplicaId, state: DeltaOrSetState<T>, targetId: ReplicaId,
+  ): EpochEvictionOutcome<T>
+}
+\end{lstlisting}

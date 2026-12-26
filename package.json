@@ -17,7 +17,9 @@
     "experiment:v2:trial": "node scripts/run-v2-experiment.mjs",
     "experiment:v2:analyze": "node scripts/analyze-v2-results.mjs",
     "backend": "node --experimental-transform-types --loader ./src/backend/api/ts-loader.mjs src/backend/api/server.ts",
-    "research:gc": "node --experimental-transform-types --loader ./src/backend/api/ts-loader.mjs src/backend/research/runGcExperiment.ts"
+    "research:gc": "node --experimental-transform-types --loader ./src/backend/api/ts-loader.mjs src/backend/research/runGcExperiment.ts",
+    "benchmark:local": "node --experimental-transform-types --loader ./src/backend/api/ts-loader.mjs benchmarks/run-benchmarks.ts --topology=local-http",
+    "benchmark:docker": "bash benchmarks/run-docker-benchmarks.sh"
   },
   "dependencies": {
     "lucide-react": "^1.53.0",

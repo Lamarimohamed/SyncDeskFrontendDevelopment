@@ -1,0 +1,6 @@
+# Overleaf / local latexmk configuration for XeLaTeX + BibTeX
+$pdf_mode = 5;
+$bibtex_use = 2;
+$xelatex = 'xelatex -interaction=nonstopmode -halt-on-error -file-line-error %O %S';
+$out_dir = '.';
+$clean_ext = 'synctex.gz synctex.gz(busy) run.xml tex.bak bbl bcf fdb_latexmk fls lof lot out toc xdv blg aux log';

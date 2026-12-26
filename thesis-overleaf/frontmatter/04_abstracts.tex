@@ -1,0 +1,35 @@
+% thesis-overleaf/frontmatter/04_abstracts.tex
+% English Abstract and French Résumé on one page, matching BOUROUBI-CHAREF-MASTER2-RSE.pdf Page 5.
+
+\clearpage
+\thispagestyle{empty}
+\vspace*{0.15cm}
+\begingroup
+\setstretch{1.14}
+\small
+
+\noindent{\Large\bfseries Abstract}
+
+\vspace{0.18cm}
+\noindent
+Distributed applications operating under intermittent wide-area connectivity cannot rely on central lock managers without losing local write availability. Conflict-Free Replicated Data Types (CRDTs) resolve offline concurrency with Strong Eventual Consistency (SEC), yet retaining causal metadata and deletion tombstones inflates memory footprint, serialized state size, and network traffic on constrained nodes. This thesis designs and evaluates a Delta-State Observed-Remove Set ($\delta$-OR-Set) synchronization protocol coupled with causal-stability garbage collection and monotonic membership epoch eviction for hybrid Wide Area Network (WAN) and Local Area Network (LAN) topologies. Active replicas exchange coalesced per-neighbor delta-groups over HTTP, track peer acknowledgements in an observation matrix, purge stable tombstones, and guard against delayed pre-collection packet resurrection with an $O(|M_i| + |E_i|)$ collected-frontier vector. When a terminal remains isolated beyond an administrative lease timeout, epoch eviction advances membership, restores reclamation liveness, and fences late stale packets. A 48-trial Docker Compose validation (one cloud manager and three dual-homed staff replicas across three fault schedules) confirms 100\% convergence and zero element resurrection across all 36 CRDT trials, reduces mean tombstone payloads from 4,169.5--6,797.0\,B to 2\,B post-collection, cuts wire traffic per delta by 41--52\% against full-state CvRDT transfer, and deterministically fences every stale post-eviction packet.
+
+\vspace{0.16cm}
+\noindent\textbf{Keywords:} Delta-State CRDT, OR-Set, Causal Stability, Garbage Collection, Epoch Eviction, Hybrid WAN/LAN, Offline-First Systems.
+
+\vspace{0.55cm}
+
+\begin{otherlanguage}{french}
+\noindent{\Large\bfseries Résumé}
+
+\vspace{0.18cm}
+\noindent
+Les applications distribuées opérant sous une connectivité étendue (WAN) instable ne peuvent dépendre d'un gestionnaire de verrous central sans sacrifier la disponibilité locale en écriture. Les types de données répliquées sans conflit (CRDTs) assurent une cohérence éventuelle forte (SEC) hors ligne, mais l'accumulation des métadonnées causales et des pierres tombales (\emph{tombstones}) entraîne une inflation mémoire et réseau critique sur les nœuds contraints. Ce mémoire conçoit et évalue un protocole de synchronisation fondé sur un \emph{Delta-State Observed-Remove Set} ($\delta$-OR-Set), associé à un ramasse-miettes par stabilité causale et à un mécanisme d'éviction par époque pour les architectures hybrides WAN/LAN. Les répliques actives échangent des groupes de deltas agrégés par voisin sur HTTP, suivent les acquittements via une matrice d'observation, purgent les tombstones stables et bloquent toute résurrection d'éléments supprimés grâce à un vecteur frontière borné en $O(|M_i| + |E_i|)$. Lorsqu'un terminal reste isolé au-delà d'un délai d'expiration, l'éviction par époque débloque la purge et rejette les paquets obsolètes. Une validation de 48 essais sous Docker Compose (un gestionnaire Cloud et trois répliques locales soumises à trois scénarios de pannes) confirme 100\,\% de convergence et zéro résurrection sur les 36 essais CRDT, ramène les tombstones moyens de 4\,169,5--6\,797,0\,octets à 2\,octets après purge, réduit le volume transmis par delta de 41 à 52\,\% par rapport au CvRDT complet, et rejette chaque paquet post-éviction.
+
+\vspace{0.2cm}
+\noindent\textbf{Mots clés :} Delta-State CRDT, OR-Set, Stabilité causale, Ramasse-miettes, Éviction par époque, Architecture hybride WAN/LAN, Systèmes Offline-First.
+\end{otherlanguage}
+
+\endgroup
+\vfill
+\clearpage

@@ -85,3 +85,24 @@ HEALTHCHECK --interval=5s --timeout=3s --start-period=5s --retries=10 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:' + (process.env.BACKEND_PORT || 8787) + '/health').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
 
 CMD ["node", "--experimental-transform-types", "--loader", "./src/backend/api/ts-loader.mjs", "src/backend/api/server.ts"]
+
+# -----------------------------------------------------------------------------
+# Stage 5: Multi-replica benchmark node (iproute2 tc/netem + Hybrid WAN/LAN daemon)
+# -----------------------------------------------------------------------------
+FROM backend AS benchmark-node
+
+USER root
+
+RUN apt-get update -qq \
+  && apt-get install -y --no-install-recommends iproute2 iputils-ping \
+  && rm -rf /var/lib/apt/lists/* \
+  && mkdir -p /app/benchmarks/logs
+
+COPY benchmarks ./benchmarks
+
+EXPOSE 8787
+
+HEALTHCHECK --interval=2s --timeout=2s --start-period=3s --retries=15 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:' + (process.env.BACKEND_PORT || 8787) + '/health').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
+
+CMD ["node", "--experimental-transform-types", "--loader", "./src/backend/api/ts-loader.mjs", "benchmarks/replica-node-server.ts"]

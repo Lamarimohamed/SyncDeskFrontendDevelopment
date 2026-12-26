@@ -1,0 +1,21 @@
+% thesis-overleaf/chapters/06_conclusion.tex
+% General Conclusion and Future Work (unnumbered chapter added to ToC).
+
+\clearpage
+\phantomsection
+\addcontentsline{toc}{chapter}{General Conclusion and Future Work}
+\markboth{General Conclusion and Future Work}{}
+
+\chapter*{General Conclusion and Future Work}
+
+Offline-first distributed systems require local write availability during network disruptions without sacrificing deterministic convergence or exhausting device memory. This thesis addressed that trade-off by designing, formalizing, and evaluating a Delta-State Observed-Remove Set ($\delta$-OR-Set) synchronization protocol equipped with causal-stability garbage collection and monotonic membership epoch eviction across hybrid WAN/LAN topologies.
+
+The protocol represents each replica as $\mathcal{S}_i = (V_i, A_i, R_i)$, pairing active add-dots and covering tombstone pairs with an observation matrix $O_i$, a compact collected-frontier vector $F_i$, and monotonically versioned membership sets $(M_i, E_i)$. Per-neighbor delta-group coalescing merges multiple offline mutations before transmission, lowering wire payloads by $40.8$--$52.2\%$ relative to full-state CvRDT anti-entropy in our 48-trial four-container Docker validation (supporting H1). Causal-stability compaction reclaimed every acknowledged tombstone across all 12 \texttt{delta-orset-gc} Docker trials, reducing mean tombstone maps from $4{,}169.5$--$6{,}797.0$\,B down to $2.0$\,B while incurring a fixed $81.0$\,B collected-frontier overhead per cluster (supporting H2, verified with zero resurrections across both Docker trials and 1,200 randomized property seeds). Under prolonged isolation in Schedule~C, \textsc{epoch\_evict} unblocked stalled reclamation on surviving replicas and deterministically fenced $100\%$ of late stale-epoch pushes from the evicted identity (supporting H3). By contrast, the HLC-ordered \texttt{client-server-lww} baseline lost concurrent additions in $8$ of $12$ trials and provided no epoch fencing.
+
+Four concrete directions extend this work toward production readiness and complete thesis defense evidence:
+\begin{enumerate}
+  \item \textbf{Full Native-\texttt{netem} and External Baseline Matrix:} Execute $N = 30$ paired trials per cell on a Linux host with \texttt{sch\_netem} enabled, add a LAN-disabled server-only ablation to quantify RQ2 directly, and install live \texttt{yjs} and \texttt{@automerge/automerge} packages inside the hybrid adapter testbed for direct binary-payload benchmarking.
+  \item \textbf{Compact Binary Wire Encoding:} Replace UTF-8 JSON framing with varint or CBOR delta encoding to reduce absolute $\mathrm{KB}/\delta$ constants across constrained cellular links.
+  \item \textbf{Authenticated Epoch Governance and Byzantine Resistance:} Bind \textsc{epoch\_evict} messages to signed administrative leases or quorum certificates so compromised or misconfigured edge nodes cannot spuriously fence healthy peers.
+  \item \textbf{Integration with Bounded Escrow Counters:} Couple the $\delta$-OR-Set catalog layer with bounded escrow counters~\cite{balegas2015putting} to enforce non-negative retail inventory invariants alongside bounded catalog metadata under extended partitions.
+\end{enumerate}

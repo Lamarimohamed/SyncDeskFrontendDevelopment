@@ -1,0 +1,209 @@
+% thesis-overleaf/chapters/05_results_discussion.tex
+% Chapter 5 — Experimental Results, Discussion, and Limitations
+% Reports ONLY verbatim verified data from:
+%   benchmarks/logs/benchmark-metrics-bench-docker-2026-12-25T15-02-17-103Z-88b34cd.csv
+%   (48 trials, git commit 88b34cd, CSV SHA-256: 9b34c3abce10c871d7510b733bcedefeeadb71cc141c87aa7a222cb8bcbf4eff)
+%   and randomized property tests in src/backend/crdt/orSet.gc.test.ts & orSet.test.ts.
+
+\chapter{Experimental Results, Discussion, and Limitations}
+\label{chap:results}
+
+This chapter reports empirical measurements collected from the four-container Docker Compose validation run (\texttt{bench-docker-2026-12-25T15-02-17-103Z-88b34cd}, source commit \texttt{88b34cd}, CSV SHA-256 prefix \texttt{9b34c3abce10c871}, $n = 2$ paired seeds per cell, $48$ total trials) alongside randomized unit-level safety suites. Because the execution sandbox kernel (\texttt{Linux 6.18.65}) omits \texttt{CONFIG\_NET\_SCH\_NETEM}, hard network cuts executed over real Docker bridge attach/detach events on \texttt{syncdesk\_wan} and \texttt{syncdesk\_lan}, while packet delay, jitter, and loss used the HTTP transport fallback explicitly tagged in every CSV row. All reported findings therefore represent verified preliminary validation data rather than final $N = 30$ native-\texttt{tc netem} confirmatory benchmarks.
+
+\section{Experimental Results and Analysis}
+\label{sec:exp-results}
+
+Table~\ref{tab:docker-results} aggregates exact arithmetic means across each paired-seed cell for Schedules~A, B, and~C and Workloads~\texttt{W1-balanced-churn} ($12$ ops/phase/node, $\rho_{\mathrm{del}} = 0.45$) and~\texttt{W2-deletion-heavy} ($16$ ops/phase/node, $\rho_{\mathrm{del}} = 0.70$). All three CRDT variants (\texttt{delta-orset-gc}, \texttt{delta-orset-no-gc}, and \texttt{cvrdt-orset-full}) achieved 100\% convergence ($36/36$ trials), 100\% agreement with the uncollected reference set ($36/36$ trials), and zero element resurrections ($0/36$).
+
+\begin{table}[htbp]
+\centering
+\caption{Mean observed metrics across the 48-trial four-container Docker Compose validation ($n=2$ paired trials per cell, commit \texttt{88b34cd}, \texttt{docker-bridge+http-impairment}). $|R_i|$: retained tombstone map bytes; $|F_i|$: collected frontier bytes; GT: exact match vs.\ uncollected CRDT ground truth.}
+\label{tab:docker-results}
+\scriptsize
+\setlength{\tabcolsep}{3.8pt}
+\begin{tabular}{@{}lllrrrrrr@{}}
+\toprule
+\textbf{Schedule} & \textbf{Workload} & \textbf{Engine} & \textbf{$T_{\mathrm{conv}}$ (ms)} & \textbf{$|R_i|$ (B)} & \textbf{$|\mathcal{S}_i|$ (B)} & \textbf{$|F_i|$ (B)} & \textbf{KB/$\delta$} & \textbf{Total KB} \\
+\midrule
+Sched.\ A & W1 & \texttt{delta-orset-gc}    & 294.062 & 2.0     & 1{,}954.5  & 83.0 & 3.197 & 319.598 \\
+Sched.\ A & W1 & \texttt{delta-orset-no-gc} & 291.940 & 4{,}462.0 & 8{,}069.5  & 2.0  & 3.197 & 319.598 \\
+Sched.\ A & W1 & \texttt{cvrdt-orset-full}  & 287.800 & 4{,}462.0 & 8{,}069.5  & 2.0  & 5.806 & 637.740 \\
+Sched.\ A & W1 & \texttt{client-server-lww} & 132.026 & 544.0   & 2{,}947.5  & 0.0  & 2.688 & 195.334 \\
+\midrule
+Sched.\ A & W2 & \texttt{delta-orset-gc}    & 275.356 & 2.0     & 959.5      & 83.0 & 4.179 & 417.083 \\
+Sched.\ A & W2 & \texttt{delta-orset-no-gc} & 277.023 & 6{,}685.5 & 10{,}276.5 & 2.0  & 4.179 & 417.083 \\
+Sched.\ A & W2 & \texttt{cvrdt-orset-full}  & 272.856 & 6{,}685.5 & 10{,}276.5 & 2.0  & 7.609 & 835.658 \\
+Sched.\ A & W2 & \texttt{client-server-lww} & 135.615 & 736.0   & 2{,}436.0  & 0.0  & 2.800 & 198.912 \\
+\midrule
+Sched.\ B & W1 & \texttt{delta-orset-gc}    & 390.028 & 2.0     & 1{,}784.5  & 83.0 & 3.396 & 378.535 \\
+Sched.\ B & W1 & \texttt{delta-orset-no-gc} & 380.741 & 4{,}197.0 & 7{,}542.0  & 2.0  & 3.396 & 378.535 \\
+Sched.\ B & W1 & \texttt{cvrdt-orset-full}  & 386.134 & 4{,}197.0 & 7{,}542.0  & 2.0  & 5.739 & 706.909 \\
+Sched.\ B & W1 & \texttt{client-server-lww} & 158.550 & 416.0   & 3{,}071.0  & 0.0  & 2.829 & 225.572 \\
+\midrule
+Sched.\ B & W2 & \texttt{delta-orset-gc}    & 373.398 & 2.0     & 990.0      & 83.0 & 4.522 & 506.851 \\
+Sched.\ B & W2 & \texttt{delta-orset-no-gc} & 365.383 & 6{,}797.0 & 10{,}456.0 & 2.0  & 4.522 & 506.851 \\
+Sched.\ B & W2 & \texttt{cvrdt-orset-full}  & 364.954 & 6{,}797.0 & 10{,}456.0 & 2.0  & 8.018 & 976.755 \\
+Sched.\ B & W2 & \texttt{client-server-lww} & 162.099 & 704.0   & 2{,}465.0  & 0.0  & 2.709 & 209.962 \\
+\midrule
+Sched.\ C & W1 & \texttt{delta-orset-gc}    & 30.713  & 2.0     & 1{,}502.5  & 83.0 & 2.426 & 207.060 \\
+Sched.\ C & W1 & \texttt{delta-orset-no-gc} & 31.881  & 4{,}169.5 & 7{,}247.0  & 2.0  & 2.415 & 206.127 \\
+Sched.\ C & W1 & \texttt{cvrdt-orset-full}  & 32.290  & 4{,}169.5 & 7{,}247.0  & 2.0  & 5.039 & 440.924 \\
+Sched.\ C & W1 & \texttt{client-server-lww} & 11.985  & 512.0   & 2{,}862.0  & 0.0  & 2.701 & 179.088 \\
+\midrule
+Sched.\ C & W2 & \texttt{delta-orset-gc}    & 38.224  & 2.0     & 778.0      & 83.0 & 3.263 & 277.289 \\
+Sched.\ C & W2 & \texttt{delta-orset-no-gc} & 36.451  & 6{,}229.5 & 9{,}468.5  & 2.0  & 3.252 & 276.341 \\
+Sched.\ C & W2 & \texttt{cvrdt-orset-full}  & 35.537  & 6{,}229.5 & 9{,}468.5  & 2.0  & 6.825 & 596.905 \\
+Sched.\ C & W2 & \texttt{client-server-lww} & 13.276  & 800.0   & 2{,}459.0  & 0.0  & 2.731 & 177.369 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Convergence Performance under Partitions}
+\label{subsec:res-convergence}
+
+Under Schedule~A (short WAN blackout with $8\pm 2$\,ms healing delay), all three OR-Set variants converged within $272.856$--$294.062$\,ms. Under Schedule~B (asymmetric cut with $18\pm 6$\,ms delay and $12\%$ drop fallback), convergence extended to $364.954$--$390.028$\,ms. In both schedules, enabling causal-stability compaction (\texttt{delta-orset-gc}) added no measurable delay to post-fault convergence relative to \texttt{delta-orset-no-gc} because \textsc{collect\_garbage} executes locally after the anti-entropy rounds complete. Under Schedule~C (no synthetic recovery delay after \textsc{epoch\_evict}), \texttt{delta-orset-gc} propagated epoch~$\varepsilon = 1$ across the three surviving nodes in $30.713$\,ms (W1) and $38.224$\,ms (W2).
+
+\texttt{client-server-lww} converged faster in wall-clock time ($11.985$--$162.099$\,ms) because it skips the peer-to-peer \texttt{syncdesk\_lan} mesh round and communicates exclusively with \texttt{cloud-manager} ($30$ vs.\ $36$ transmitted envelopes in Schedules~A/B). That lower latency came with semantic divergence: Section~\ref{sec:comparative-analysis} documents its concurrent-update loss rate.
+
+\subsection{Metadata Compaction Efficiency and Garbage Collection Overhead}
+\label{subsec:res-compaction}
+
+Figure~\ref{fig:tombstone-bytes} compares mean retained tombstone storage $|R_i|$ across all six $(\text{Schedule}, \text{Workload})$ conditions. Without garbage collection, tombstone maps grew to $4{,}169.5$--$4{,}462.0$\,B under balanced churn (W1) and $6{,}229.5$--$6{,}797.0$\,B under deletion-heavy churn (W2), accounting for $55.3$--$65.1\%$ of total serialized state $|\mathcal{S}_i|$. Enabling \textsc{collect\_garbage} purged every causally stable tombstone ($125.5$--$238.0$ entries summed across surviving nodes), shrinking $|R_i|$ to exactly $2.0$\,B (the empty JSON object \texttt{\{\}}) and cutting total serialized state $|\mathcal{S}_i|$ by $75.8$--$91.8\%$ (e.g., from $9{,}468.5$\,B to $778.0$\,B on Schedule~C / W2).
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  ybar,
+  width=0.95\textwidth,
+  height=6.2cm,
+  bar width=9pt,
+  ylabel={Mean Tombstone Size $|R_i|$ (Bytes)},
+  symbolic x coords={A-W1,A-W2,B-W1,B-W2,C-W1,C-W2},
+  xtick=data,
+  ymin=0,
+  ymax=7800,
+  ymajorgrids=true,
+  grid style={dashed,gray!35},
+  legend style={at={(0.5,1.03)},anchor=south,legend columns=3,font=\footnotesize},
+  tick label style={font=\footnotesize},
+  label style={font=\small},
+  enlarge x limits=0.12
+]
+  \addplot[fill=barGc,draw=black!60] coordinates {
+    (A-W1,2) (A-W2,2) (B-W1,2) (B-W2,2) (C-W1,2) (C-W2,2)
+  };
+  \addplot[fill=barNoGc,draw=black!60] coordinates {
+    (A-W1,4462.0) (A-W2,6685.5) (B-W1,4197.0) (B-W2,6797.0) (C-W1,4169.5) (C-W2,6229.5)
+  };
+  \addplot[fill=barLww,draw=black!60] coordinates {
+    (A-W1,544.0) (A-W2,736.0) (B-W1,416.0) (B-W2,704.0) (C-W1,512.0) (C-W2,800.0)
+  };
+  \legend{\texttt{delta-orset-gc} (2\,B),\texttt{delta-orset-no-gc} / \texttt{cvrdt},\texttt{client-server-lww}}
+\end{axis}
+\end{tikzpicture}
+\caption{Mean retained tombstone map footprint $|R_i|$ across Schedules~A--C and Workloads~W1--W2 ($n=2$ paired trials/cell). Post-GC \texttt{delta-orset-gc} reduces $|R_i|$ to the empty JSON object (2\,B) while keeping $|F_i| = 83.0$\,B constant.}
+\label{fig:tombstone-bytes}
+\end{figure}
+
+That reclamation carries a fixed, visible metadata trade-off: the collected frontier vector $F_i$ grew from $2.0$\,B (empty) to $83.0$\,B after compaction (one integer counter per active/evicted origin replica), and the causal context $|V_i|$ rose by exactly $81.0$\,B ($668.0 \to 749.0$\,B in Schedules~A/B and $565.0 \to 646.0$\,B in Schedule~C). Unlike tombstones, $|F_i|$ did not grow with cumulative deletions: W1 ($125.5$--$154.0$ purged tombstones) and W2 ($195.0$--$238.0$ purged tombstones) produced identical $83.0$\,B frontier footprints, supporting H2 empirically.
+
+In Schedule~C, before \textsc{epoch\_evict} executed, \texttt{cloud-manager} retained an average of $18.5$ (W1) and $23.0$ (W2) stalled tombstones in \texttt{delta-orset-gc} because \texttt{staff-replica-3} remained in $M_i$ with a frozen observation row. (Uncollected baselines retained $36.0$ and $54.5$ tombstones at the same checkpoint, including pre-partition removals already collected by \texttt{delta-orset-gc} prior to isolation.) Invoking \textsc{epoch\_evict} immediately unblocked reclamation, driving surviving $|R_i|$ to $2.0$\,B and fencing $8$ stale epoch-0 pushes per cell ($4$ per trial across \texttt{cloud-manager} and \texttt{staff-replica-1}), confirming H3.
+
+\subsection{Bandwidth Consumption and LAN Fallback Impact}
+\label{subsec:res-bandwidth}
+
+Figure~\ref{fig:kb-per-delta} compares mean wire payload size per transmitted envelope ($\mathrm{KB}/\delta$). Across all six cells, \texttt{delta-orset-gc} reduced $\mathrm{KB}/\delta$ relative to \texttt{cvrdt-orset-full} by $40.8\%$ to $52.2\%$:
+\begin{itemize}
+  \item \textbf{Schedule~A:} $3.197$ vs.\ $5.806$\,KB/$\delta$ ($-44.9\%$, W1) and $4.179$ vs.\ $7.609$\,KB/$\delta$ ($-45.1\%$, W2).
+  \item \textbf{Schedule~B:} $3.396$ vs.\ $5.739$\,KB/$\delta$ ($-40.8\%$, W1) and $4.522$ vs.\ $8.018$\,KB/$\delta$ ($-43.6\%$, W2).
+  \item \textbf{Schedule~C:} $2.426$ vs.\ $5.039$\,KB/$\delta$ ($-51.9\%$, W1) and $3.263$ vs.\ $6.825$\,KB/$\delta$ ($-52.2\%$, W2).
+\end{itemize}
+Total cumulative wire bytes dropped proportionally ($46.5\%$ to $53.5\%$, e.g., $976.755$\,KB down to $506.851$\,KB on Schedule~B / W2). In Schedule~C, \texttt{delta-orset-gc} transmitted $0.011$\,KB/$\delta$ more than \texttt{delta-orset-no-gc} ($2.426$ vs.\ $2.415$\,KB/$\delta$ on W1; $3.263$ vs.\ $3.252$\,KB/$\delta$ on W2) because the $81$\,B collected frontier $F_i$ piggybacks inside outbound causal contexts after the pre-partition compaction cycle.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  ybar,
+  width=0.95\textwidth,
+  height=6.2cm,
+  bar width=9pt,
+  ylabel={Mean Wire Payload ($\mathrm{KB}/\delta$)},
+  symbolic x coords={A-W1,A-W2,B-W1,B-W2,C-W1,C-W2},
+  xtick=data,
+  ymin=0,
+  ymax=9.5,
+  ymajorgrids=true,
+  grid style={dashed,gray!35},
+  legend style={at={(0.5,1.03)},anchor=south,legend columns=3,font=\footnotesize},
+  tick label style={font=\footnotesize},
+  label style={font=\small},
+  enlarge x limits=0.12
+]
+  \addplot[fill=barGc,draw=black!60] coordinates {
+    (A-W1,3.197) (A-W2,4.179) (B-W1,3.396) (B-W2,4.522) (C-W1,2.426) (C-W2,3.263)
+  };
+  \addplot[fill=barFull,draw=black!60] coordinates {
+    (A-W1,5.806) (A-W2,7.609) (B-W1,5.739) (B-W2,8.018) (C-W1,5.039) (C-W2,6.825)
+  };
+  \addplot[fill=barLww,draw=black!60] coordinates {
+    (A-W1,2.688) (A-W2,2.800) (B-W1,2.829) (B-W2,2.709) (C-W1,2.701) (C-W2,2.731)
+  };
+  \legend{\texttt{delta-orset-gc},\texttt{cvrdt-orset-full},\texttt{client-server-lww}}
+\end{axis}
+\end{tikzpicture}
+\caption{Mean outbound payload size per HTTP exchange ($\mathrm{KB}/\delta$) across Schedules~A--C and Workloads~W1--W2 ($n=2$ paired trials/cell). Per-peer delta-group coalescing reduces payload size by $40.8$--$52.2\%$ relative to full-state CvRDT transfers.}
+\label{fig:kb-per-delta}
+\end{figure}
+
+One design choice requires explicit reporting: in the current validation run, \texttt{syncdesk\_lan} peer gossip ran alongside WAN reconnection, and the runner did not yet isolate a server-only ablation (disabling \texttt{syncdesk\_lan} entirely) under identical fault schedules. Consequently, empirical proof for RQ2's intra-store LAN-vs-WAN-only latency delta remains scheduled for future runs alongside $N = 30$ native-\texttt{netem} trials.
+
+\section{Comparative Analysis against Baselines}
+\label{sec:comparative-analysis}
+
+Table~\ref{tab:safety-comparison} summarizes correctness and safety counters across the 48 Docker trials and the two randomized property suites.
+
+\begin{table}[htbp]
+\centering
+\caption{Correctness, ground-truth preservation, and stale-packet fencing across Docker validation runs and automated randomized property suites.}
+\label{tab:safety-comparison}
+\footnotesize
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Engine / Suite} & \textbf{Trials / Seeds} & \textbf{Converged} & \textbf{GT Match} & \textbf{Resurrections / Fenced} \\
+\midrule
+\texttt{delta-orset-gc} (Docker)    & 12 & 12/12 (100\%) & 12/12 (100\%) & 0 / 16 fenced (Sched.\ C) \\
+\texttt{delta-orset-no-gc} (Docker) & 12 & 12/12 (100\%) & 12/12 (100\%) & 0 / 16 fenced (Sched.\ C) \\
+\texttt{cvrdt-orset-full} (Docker)  & 12 & 12/12 (100\%) & 12/12 (100\%) & 0 / 16 fenced (Sched.\ C) \\
+\texttt{client-server-lww} (Docker) & 12 & 12/12 (100\%) & 4/12 (33.3\%) & 0 / 0 fenced (no epoching) \\
+\midrule
+\texttt{OrSet} property (\texttt{F8b})        & 1{,}000 seeds & 1{,}000/1{,}000 & 1{,}000/1{,}000 & 0 resurrections \\
+\texttt{DeltaOrSetEngine} property            & 200 seeds     & 200/200         & 200/200         & 0 resurrections \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Although \texttt{client-server-lww} reached lower mean wire bytes on W2 ($2.709$--$2.800$\,KB/$\delta$) and never exceeded $800.0$\,B of tombstone metadata, it matched the add-wins CRDT ground truth in only $4$ of $12$ trials ($33.3\%$). During concurrent offline edits, a later remove timestamp overwrote an unseen concurrent addition, losing updates silently—and it lacked any fencing mechanism when \texttt{staff-replica-3} reconnected in Schedule~C. By contrast, \texttt{delta-orset-gc} preserved every concurrent add ($12/12$), reclaimed $100\%$ of stable tombstones ($2.0$\,B remaining), and rejected every late packet from evicted \texttt{staff-replica-3}. Direct runtime numbers against Yjs and Automerge are omitted here because those optional npm dependencies remain uninstalled pending supervisor scope confirmation (Section~\ref{sec:eval-baselines}).
+
+\section{Discussion and Practical Implications}
+\label{sec:discussion}
+
+The measurements clarify two engineering trade-offs for offline-first edge systems:
+\begin{enumerate}
+  \item \textbf{Fixed Frontier Cost vs.\ Unbounded Tombstones:} Paying $81.0$\,B of frontier metadata ($F_i$) per four-node cluster eliminates $4.1$--$6.8$\,KB of tombstone bloat in just $96$--$128$ operations. Under months of retail catalog churn ($D \ge 10^4$), $|F_i|$ remains constant at $O(|M_i| + |E_i|)$ whereas uncollected $|R_i|$ expands into megabytes.
+  \item \textbf{Delta Coalescing Before Compaction:} Because \texttt{delta-orset-gc} transmits per-neighbor delta-groups carrying only mutations accumulated since the last peer acknowledgement, its wire savings hold even \emph{during} an active partition before causal stability allows tombstone purging. Once the partition heals, \textsc{collect\_garbage} drops serialized checkpoint size by up to $91.8\%$.
+\end{enumerate}
+
+The main operational cost of the design is the explicit administrative policy required for $\tau_{\mathrm{evict}}$. Aggressive eviction timeouts reclaim tombstones quickly but risk fencing temporarily disconnected devices that must then discard local unpushed identities and bootstrap fresh state. Conservative timeouts protect roaming devices while holding uncollected tombstones longer.
+
+\section{System Limitations}
+\label{sec:limitations}
+
+Four honest limitations bound the claims supported by this prototype:
+\begin{enumerate}
+  \item \textbf{Validation Sample Size and Kernel Shaping:} The Docker dataset covers $n = 2$ paired trials per cell with HTTP transport delay/drop fallback because the sandbox kernel lacks \texttt{sch\_netem}. Producing final inferential confidence intervals requires rerunning with $N \ge 30$ seeds on a Linux host with \texttt{sch\_netem} loaded.
+  \item \textbf{Missing External Baseline Runs and LAN Ablation:} Yjs and Automerge adapters are implemented and contract-tested but not yet executed against live npm packages, and a LAN-disabled server-only Schedule~A ablation is required to quantify RQ2 directly.
+  \item \textbf{Unauthenticated Epoch Eviction:} The current \textsc{epoch\_evict} endpoint executes without cryptographic signatures or quorum voting; production deployments must restrict eviction authority via signed server leases or administrative certificates to prevent spurious fencing.
+  \item \textbf{V8 Heap Noise:} Observed Node.js \texttt{heapUsed} values spanned $13.8$--$20.6$\,MB across identical 96-operation trials due to asynchronous V8 garbage collection cycles, confirming why UTF-8 serialized byte metrics ($|R_i|, |F_i|, |\mathcal{S}_i|$) serve as the primary deterministic indicators for H2.
+\end{enumerate}

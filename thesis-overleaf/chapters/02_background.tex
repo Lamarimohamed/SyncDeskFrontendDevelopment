@@ -1,0 +1,162 @@
+% thesis-overleaf/chapters/02_background.tex
+% Chapter 2 — Theoretical Background and State of the Art
+% Aligned to master_thesis_specification_scientific_writing_guide.md Section 4 (Chapter 2).
+% Thesis: Design and Evaluation of a Delta-State CRDT Synchronization Protocol for Hybrid Network Architectures
+
+\chapter{Theoretical Background and State of the Art}
+\label{chap:background}
+
+\section{Consistency and Replication Models}
+\label{sec:sec}
+
+Distributed data stores operating across wide-area or intermittent wireless links face an operational boundary formalized by the CAP theorem~\cite{brewer2000cap,gilbert2002brewer} and refined by PACELC~\cite{abadi2012pacelc}. When a network partition isolates a replica ($P$), a linearizable system must reject writes on the minority side of the cut to preserve single-copy serializability ($C$), sacrificing write availability ($A$). Even during partition-free intervals, consensus protocols such as Raft or Paxos impose at least one quorum round-trip per write, coupling local mutation latency to WAN round-trip time (RTT). Offline-first edge terminals cannot accept either penalty: a point-of-sale terminal must commit catalog updates locally in sub-millisecond time while disconnected for hours or days.
+
+Kleppmann et al.~\cite{kleppmann2019localfirst} characterize \emph{Local-First software} through seven operational properties—most prominently fast local reads and writes, multi-device synchronization, offline operation, and resilience against cloud outages. Instead of treating the local cache as a subordinate mirror of a remote database, every client holds a first-class replica and exchanges updates opportunistically when links recover.
+
+Classical eventual consistency restores write availability by accepting mutations locally and propagating updates asynchronously, yet it specifies only a liveness condition: if all replicas stop issuing updates and all messages arrive, replicas eventually agree. Classical eventual consistency imposes no structural constraint on conflict arbitration while updates are in flight, forcing applications to execute ad-hoc reconciliation rules or roll back tentative transactions when divergent branches meet.
+
+Shapiro et al.~\cite{shapiro2011crdt} eliminate ad-hoc conflict resolution by defining \emph{Strong Eventual Consistency} (SEC). Let $\mathcal{I}$ denote a set of replicas mutating shared state through local queries and updates. A replicated object satisfies SEC when it guarantees three properties:
+\begin{enumerate}
+  \item \textbf{Eventual Delivery:} Every update executed at a non-faulty replica $i \in \mathcal{I}$ eventually reaches every other non-faulty replica $j \in \mathcal{I}$.
+  \item \textbf{Termination:} Every local query, mutation, and state-incorporation step terminates in finite steps without blocking on remote coordination.
+  \item \textbf{Strong Convergence:} Any two replicas $i, j \in \mathcal{I}$ that have incorporated the exact same unordered set of updates expose equivalent observable abstract states, regardless of the relative arrival order of those updates.
+\end{enumerate}
+
+Strong convergence follows deterministically when replica states inhabit a bounded \emph{join-semilattice} $(\mathbb{S}, \sqsubseteq, \sqcup, \bot)$, where $\sqsubseteq$ is a partial order over $\mathbb{S}$, $\bot \in \mathbb{S}$ is the least element satisfying $\forall s \in \mathbb{S} : \bot \sqsubseteq s$, and $\sqcup : \mathbb{S} \times \mathbb{S} \to \mathbb{S}$ computes the least upper bound of two states. For all $x, y, z \in \mathbb{S}$, the binary join operator $\sqcup$ satisfies three algebraic laws:
+\begin{align}
+  \text{Associativity:} \quad & (x \sqcup y) \sqcup z = x \sqcup (y \sqcup z), \label{eq:bg-assoc} \\
+  \text{Commutativity:} \quad & x \sqcup y = y \sqcup x, \label{eq:bg-comm} \\
+  \text{Idempotence:} \quad   & x \sqcup x = x. \label{eq:bg-idemp}
+\end{align}
+If every local mutator $m : \mathbb{S} \to \mathbb{S}$ is inflationary ($s \sqsubseteq m(s)$) and every anti-entropy synchronization step replaces local state $s_i$ with $s_i \sqcup s_j$, Equations~\eqref{eq:bg-assoc}--\eqref{eq:bg-idemp} guarantee that packet reordering, packet duplication, and arbitrary pairwise gossip orders produce identical state values $\bigsqcup_{k \in U} s_k$ across all replicas that have observed update set $U$.
+
+\section{Conflict-Free Replicated Data Types (CRDTs)}
+\label{sec:crdts}
+
+\subsection{State-Based vs.\ Operation-Based CRDTs}
+\label{subsec:cmrdt-cvrdt}
+
+Shapiro et al.~\cite{shapiro2011crdt} partition CRDTs into two execution models that trade transport-layer assumptions against wire payload size.
+
+\emph{Operation-based CRDTs} (CmRDTs) split each mutation into a side-effect-free local generator (\texttt{prepare}) and a deterministic effector (\texttt{effect}) shipped to all peers. Because concurrent effectors need only commute—and are not required to be idempotent—CmRDT messages carry small operation descriptors of size $O(1)$ per mutation. That compactness transfers complexity directly to the messaging middleware: CmRDTs require reliable causal broadcast capable of delivering every effector \emph{at-most-once} (or with explicit deduplication identifiers) and in strict causal happens-before order ($\to$). If an HTTP proxy drops a causal predecessor, replays a batch after a TCP timeout, or delivers operations out of order across multi-hop store-and-forward relays, naive CmRDT effectors violate convergence or corrupt state.
+
+\emph{State-based CRDTs} (CvRDTs) eliminate middleware ordering requirements by shipping the replica's semilattice state $s_i \in \mathbb{S}$ directly and merging incoming states via $\sqcup$. Because $\sqcup$ is associative, commutative, and idempotent, CvRDTs converge over uncoordinated, lossy, non-FIFO datagram or HTTP polling channels without causal delivery buffers or deduplication logs. The cost of transport independence is wire bandwidth: every synchronization step serializes the entire state $s_i$, incurring $O(|s_i|)$ transmission and deserialization overhead even when a replica modified a single catalog item since the previous exchange.
+
+Set abstractions expose the semantic trade-offs among concrete CRDT specifications:
+\begin{itemize}
+  \item \textbf{Grow-Only Set (G-Set) and Two-Phase Set (2P-Set):} A G-Set $(A, \cup)$ supports element insertion without deletion. A 2P-Set pairs an addition G-Set $A$ with a tombstone G-Set $R$, defining lookup as $A \setminus R$; once an element enters $R$, it can never re-enter the visible set, disqualifying 2P-Set from mutable retail catalogs.
+  \item \textbf{Last-Writer-Wins Element Set (LWW-Element-Set):} Associates each element $x$ with latest addition and removal timestamps $(t_a(x), t_r(x))$ drawn from wall clocks or Hybrid Logical Clocks (HLCs), exposing $x$ when $t_a(x) \ge t_r(x)$. LWW-Element-Set bounds per-element metadata to two timestamps, yet timestamp ordering silently discards concurrent additions superseded by a slightly newer removal stamp—and skew on uncalibrated battery-backed edge clocks amplifies lost updates.
+  \item \textbf{Observed-Remove Set (OR-Set / Add-Wins Set):} Tags every $\mathsf{add}(x)$ invocation with a globally unique token (dot) $d \in \mathcal{D} = \mathcal{I} \times \mathbb{N}^{+}$, while $\mathsf{remove}(x)$ tombstones only the subset of tokens locally observed at removal time~\cite{shapiro2011crdt,bieniusa2012optimized}. Concurrent $\mathsf{add}(x)$ and $\mathsf{remove}(x)$ preserve the concurrent addition without relying on physical clock synchronization.
+\end{itemize}
+
+\subsection{Delta-State CRDTs: Theory and Join-Semilattices}
+\label{subsec:delta-crdts}
+
+Almeida, Shoker, and Baquero~\cite{almeida2018delta} reconcile the small wire payloads of CmRDTs with the idempotent semilattice algebra of CvRDTs through \emph{Delta-State CRDTs} ($\delta$-CRDTs). Given a state join-semilattice $(\mathbb{S}, \sqsubseteq, \sqcup, \bot)$, a \emph{delta-mutator} $m^\delta : \mathbb{S} \to \mathbb{S}$ returns not a mutated full state, but an incremental state fragment $\delta = m^\delta(s_i) \in \mathbb{S}$ residing in the exact same semilattice such that the full state transition equals the join of the prior state with the delta:
+\begin{equation}
+  s_i' = s_i \sqcup m^\delta(s_i).
+  \label{eq:bg-delta-mutator}
+\end{equation}
+
+Because deltas are elements of $\mathbb{S}$ rather than imperative operation descriptors, sequential deltas emitted while a replica is offline compose algebraically into a \emph{delta-group}:
+\begin{equation}
+  \Delta_{i}[a, b] = \bigsqcup_{k = a}^{b} \delta_k \in \mathbb{S}.
+  \label{eq:bg-delta-group}
+\end{equation}
+Equation~\eqref{eq:bg-delta-group} yields two systems benefits under intermittent connectivity. Redundant updates within a disconnected window collapse inside $\Delta_i[a, b]$ before transmission, reducing wire cost from $O(b - a)$ operation log entries or $O(|s_i|)$ full snapshots to $O(|\Delta_i[a, b]|)$ distinct modified entries. Receiving a delta-group $\Delta$ at peer $j$ applies the standard semilattice join $s_j' = s_j \sqcup \Delta$, preserving idempotence under HTTP retry timeouts and out-of-order batch arrival.
+
+Almeida et al.~\cite{almeida2018delta} distinguish \emph{convergence} of $\delta$-CRDTs from \emph{causal consistency}. For pure additive datatypes, joining arbitrary deltas in any order eventually converges once every generated $\delta_k$ reaches all replicas. For datatypes that remove state via causal contexts—such as the Optimized Add-Wins Set (AWSet), which represents causal history compactly as a contiguous version vector paired with active dots—joining a non-contiguous delta out of causal order can falsely interpret an unseen concurrent dot as deleted if its counter falls below a prematurely advanced causal context. Enforcing causal admissibility therefore requires either shipping contiguous delta-intervals tracked per peer sequence number or retaining explicit covering-remove witnesses until causal stability holds across the replica group.
+
+\section{Causal Tracking and Metadata Overhead}
+\label{sec:metadata-inflation}
+
+\subsection{Version Vectors and Tombstones in Set CRDTs}
+\label{subsec:vv-tombstones}
+
+A version vector $v_i : \mathcal{I} \to \mathbb{N}$ summarizes the causal prefix observed by replica $i$, storing one monotonically non-decreasing integer per originating replica. Assigning each insertion a dot $d_a = (r_a, c_a)$ uniquely identifies concurrent re-additions of the same element $x$. When replica $j$ invokes $\mathsf{remove}(x)$, it records tombstones covering every add-dot present in $A_j(x)$. Those covering witnesses ensure that a delayed peer still carrying $d_a$ cannot re-introduce $x$ as a visible item upon merging.
+
+\subsection{The Metadata Inflation Problem}
+\label{subsec:inflation-problem}
+
+Supporting deterministic deletion in an asynchronous replicated set without central coordination introduces the \emph{metadata inflation problem}. Consider a replica $i$ that observes add-dot $d_a$ for element $x$, deletes $x$, and immediately erases all record of both $d_a$ and its deletion. If a delayed peer $j$ later transmits a pre-deletion state or delta-group still carrying $d_a$, replica $i$ cannot distinguish $d_a$ from a fresh unseen insertion; the semilattice join re-inserts $d_a$ into $A_i(x)$, causing \emph{element resurrection}.
+
+Replicated sets prevent resurrection through two metadata representations, each imposing distinct storage and synchronization costs:
+\begin{enumerate}
+  \item \textbf{Explicit Tombstone Sets:} Classical OR-Set implementations retain every deleted tag (or $(d_a, d_r)$ pair) inside a monotonically growing tombstone map $R_i$. After $A_{\mathrm{tot}}$ cumulative additions and $D$ cumulative deletions yielding $N_{\mathrm{live}}$ currently visible items, active data occupies $O(N_{\mathrm{live}})$ space whereas tombstone metadata occupies $\Theta(D)$ space. In a retail catalog subjected to daily promotional churn or seasonal menu rotations over months, $D \gg N_{\mathrm{live}}$, inflating memory footprint, local JSON checkpoint latency, and bootstrap payload byte size linearly without bound.
+  \item \textbf{Compact Causal Contexts (Dot-Kernels):} Optimized OR-Set~\cite{bieniusa2012optimized} and $\delta$-AWSet~\cite{almeida2018delta} replace individual tombstones with a version vector $v_i : \mathcal{I} \to \mathbb{N}$ summarizing contiguous causal prefixes in $O(|\mathcal{I}|)$ space, plus a dot-cloud for non-contiguous concurrent exceptions. While compact under continuous connectivity, dot-kernels assume contiguous causal prefix delivery: if an uncoordinated HTTP channel delivers non-contiguous deltas or if an operator audits which specific removal event covered each insertion dot, individual tombstones or non-contiguous exception sets persist and re-accumulate while replicas remain partitioned.
+\end{enumerate}
+
+\subsection{Causal Stability and Garbage Collection Strategies}
+\label{subsec:gc-strategies}
+
+Baquero, Almeida, and Shoker~\cite{baquero2017making} formalize \emph{causal stability} as the sufficient condition for discarding causal deletion metadata in operation- and state-based systems. Let $M_i \subseteq \mathcal{I}$ denote the active replica membership known at replica $i$, and let $O_i : M_i \times \mathcal{I} \to \mathbb{N}$ record in $O_i(m, r)$ the highest causal counter from origin $r$ directly acknowledged by peer $m \in M_i$. An event $d = (r, c)$ is causally stable at replica $i$ when its counter does not exceed the minimum counter acknowledged across all active members:
+\begin{equation}
+  \mathsf{stable}_i(r, c) \iff c \le \min_{m \in M_i} O_i(m, r).
+  \label{eq:bg-causal-stability}
+\end{equation}
+Once a covering remove event $d_r = (r_d, c_d)$ satisfies Equation~\eqref{eq:bg-causal-stability}, every active replica in $M_i$ has already incorporated $d_r$ and tombstoned its covered add-dots. No active replica will subsequently emit a post-$d_r$ state exposing those add-dots as live. Two systems hazards remain in asynchronous low-infrastructure deployments:
+\begin{itemize}
+  \item \textbf{In-Flight Pre-GC Packets:} Even after every member in $M_i$ acknowledges $d_r$, an ancient retransmitted packet or pre-GC snapshot delayed inside a store-and-forward proxy can arrive \emph{after} replica $i$ purges the tombstone. Without an $O(|M_i|)$ collected-frontier admission guard ($F_i$), merging that stale packet resurrects the purged element.
+  \item \textbf{Stalled Stability Frontier under Replica Attrition:} Equation~\eqref{eq:bg-causal-stability} computes a minimum over all $m \in M_i$. If a single handheld terminal $k \in M_i$ suffers hardware loss or indefinite disconnection, $O_i(k, \cdot)$ stops advancing, freezing $\min_{m \in M_i} O_i(m, r)$ permanently and halting tombstone reclamation across the entire cluster unless the protocol incorporates explicit membership epoch eviction and fencing.
+\end{itemize}
+
+\section{State of the Art Synchronization Systems}
+\label{sec:yjs-automerge-review}
+
+\subsection{Yjs and the YATA Struct Store}
+\label{subsec:yjs-review}
+
+Yjs implements the YATA (Yet Another Transformation Approach) list and map model~\cite{nicolaescu2016yata}. Internally, a \texttt{Y.Doc} stores mutations inside a per-client array (\texttt{StructStore}) of \texttt{Item} structures addressed by a tuple $(\mathit{clientID}, \mathit{clock})$, where $\mathit{clientID}$ is a randomly generated 53-bit integer and $\mathit{clock}$ tracks contiguous structural units emitted by that client. Map entries (\texttt{Y.Map}) chain competing writes to the same key as linked \texttt{Item} nodes; inserting a new value marks superseded sibling items as deleted inside a run-length-encoded \texttt{DeleteSet} mapping $\mathit{clientID} \to [(\mathit{clock}, \mathit{len})]$.
+
+Yjs achieves high throughput and compact incremental wire transfers. Its two-phase binary sync protocol transmits a compact state vector ($O(|\mathcal{I}|)$ varint pairs via \texttt{encodeStateVector}) and computes a binary delta (\texttt{encodeStateAsUpdate}) containing only \texttt{Item} structs and \texttt{DeleteSet} ranges unseen by the peer. When \texttt{doc.gc} is enabled (the default), Yjs discards the user payload attached to deleted \texttt{Item} nodes, converts deleted nodes into lightweight \texttt{GC} structs, and merges adjacent \texttt{GC} structs sharing contiguous $(\mathit{clientID}, \mathit{clock})$ ranges.
+
+Despite payload reclamation, Yjs exhibits three structural limitations for long-lived intermittent retail clusters:
+\begin{enumerate}
+  \item \textbf{Permanent Structural Tombstones:} Yjs never performs causal-stability garbage collection to delete \texttt{GC} structs or \texttt{DeleteSet} intervals completely. Because YATA resolves concurrent insertions via \texttt{origin} and \texttt{rightOrigin} struct pointers, structural tombstones remain in the \texttt{StructStore} for the lifetime of the document. Non-contiguous key updates across distinct clients fragment \texttt{GC} run-length merging, causing structural metadata to accumulate as $O(D_{\mathrm{frag}})$ with fragmented deletions.
+  \item \textbf{Unfenced Client Identities:} Yjs assigns uncoordinated random \texttt{clientID} integers without an integrated membership set $M_i$ or epoch eviction vector $E_i$. A stale offline \texttt{Y.Doc} reconnecting months later merges its binary update unconditionally, offering no built-in epoch fencing against decommissioned terminals.
+  \item \textbf{Sequence-Oriented Overhead:} Maintaining doubly-linked \texttt{Item} pointers (\texttt{left}, \texttt{right}, \texttt{origin}, \texttt{rightOrigin}, \texttt{parent}, \texttt{parentSub}) per map mutation introduces in-memory object overhead unnecessary for unordered set membership.
+\end{enumerate}
+
+\subsection{Automerge and Columnar Operation-History Retention}
+\label{subsec:automerge-review}
+
+Automerge implements the JSON CRDT specification of Kleppmann and Beresford~\cite{kleppmann2017json}, re-architected in Automerge~2.x around a Rust engine compiled to WebAssembly (WASM). Automerge models every document as an immutable directed acyclic graph (DAG) of SHA-256-hashed \emph{changes}, each containing fine-grained operations identified by Lamport timestamps $(\mathit{actorId}, \mathit{counter})$. For peer synchronization, Automerge runs a stateful multi-round protocol combining causal change-graph heads with Bloom filters~\cite{kleppmann2020byzantine} (\texttt{generateSyncMessage} / \texttt{receiveSyncMessage}) to identify missing changes without transferring the full DAG.
+
+Automerge prioritizes full version-control semantics—branching, historical time-travel queries, and arbitrary point-in-time diffs—over metadata reclamation. To store full histories compactly, Automerge encodes its operation log in columnar binary chunks using delta encoding, run-length encoding (RLE), and LEB128 variable-length integers, compressing sequential edits to a few bytes per operation on disk.
+
+For intermittent retail state synchronization, Automerge imposes three concrete costs:
+\begin{enumerate}
+  \item \textbf{Monotonic $O(H)$ History Growth:} By design, Automerge retains every historical insertion and deletion operation $H$ indefinitely unless the application coordinates an out-of-band document compaction (creating a brand-new root document hash that breaks incremental sync compatibility with offline peers still holding pre-reset branches). Under high-churn catalog updates, serialized snapshot size and load-time replay latency grow monotonically with lifetime operations $H$.
+  \item \textbf{WebAssembly Runtime Footprint:} Deploying Automerge inside a browser Progressive Web App (PWA) requires downloading, compiling, and instantiating a WASM binary ($\approx 1$--$2$\,MiB uncompressed) alongside a dual JS/WASM heap, contrasting with $<15$\,KiB for a specialized TypeScript $\delta$-CRDT engine.
+  \item \textbf{Multi-Round Stateful Sync Handshake:} Automerge's Bloom-filter sync state maintains per-peer \texttt{SyncState} sessions across multiple request-response round-trips, adding handshake overhead over high-latency cellular links compared with single-POST stateless delta-group ingestion.
+\end{enumerate}
+
+\subsection{Local Network Peer Discovery (mDNS and UDP Multicast)}
+\label{subsec:mdns-overview}
+
+In hybrid WAN/LAN deployments, co-located store terminals benefit from discovering local peers during cloud outages without manual IP configuration. Multicast DNS (mDNS, RFC~6762)~\cite{cheshire2013mdns} resolves \texttt{.local} hostnames over UDP port~5353 using link-local multicast (\texttt{224.0.0.251}) without a central DNS server. While mDNS operates efficiently inside flat store Ethernet/Wi-Fi broadcast domains, it fails across routed VLANs, struggles with multicast packet loss on congested wireless access points, and is blocked inside standard browser sandboxes. Our Docker experimental testbed (Chapter~\ref{chap:methodology}) isolates protocol evaluation from discovery chatter by assigning static addresses on a dedicated \texttt{syncdesk\_lan} bridge; integrating mDNS remains a transport-layer deployment option orthogonal to the $\delta$-OR-Set join algebra.
+
+\section{Research Gap and Positioning}
+\label{sec:research-gap}
+
+\begin{table}[htbp]
+\centering
+\caption{Architectural comparison of replicated set synchronization mechanisms under intermittent connectivity ($N$: live elements; $D$: cumulative deletions; $D_{\mathrm{frag}}$: non-contiguous delete runs; $H$: total lifetime operations; $|M|, |E|$: active and evicted replicas).}
+\label{tab:bg-crdt-comparison}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.22}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.65cm}>{\raggedright\arraybackslash}p{2.1cm}>{\raggedright\arraybackslash}p{2.45cm}>{\raggedright\arraybackslash}p{2.4cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{1.65cm}@{}}
+\toprule
+\textbf{Mechanism} & \textbf{Consistency} & \textbf{Wire Payload} & \textbf{Deletion Metadata} & \textbf{Stale-Peer GC} & \textbf{Runtime Deps} \\
+\midrule
+Client-Server LWW & Eventual (clock-biased) & $O(|\Delta_{\mathrm{ops}}|)$ & $O(D)$ tombstones & Server TTL (unsafe) & Native TS \\
+Classical CvRDT OR-Set & SEC (add-wins) & $O(N + D)$ full state & $\Theta(D)$ tombstones & None (unbounded) & Native TS \\
+Yjs (\texttt{Y.Map} + GC) & SEC (LWW / YATA) & $O(|\Delta_{\mathrm{bin}}|)$ & $O(D_{\mathrm{frag}})$ \texttt{GC} structs & No struct purge & JS (\texttt{yjs}) \\
+Automerge 2.x & SEC (MV-Reg / Set) & $O(|\Delta_{\mathrm{col}}|)$ + Bloom & $\Theta(H)$ op history & Breaks offline DAG & Rust WASM \\
+\textbf{Proposed $\delta$-OR-Set} & \textbf{SEC (add-wins)} & \textbf{$O(|\Delta|)$ delta-group} & \textbf{$O(|M|+|E|)$ post-GC} & \textbf{Epoch eviction} & \textbf{Native TS} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Table~\ref{tab:bg-crdt-comparison} synthesizes these trade-offs. Neither Yjs nor Automerge combines add-wins $\delta$-state wire payloads with zero-tombstone causal-stability reclamation and deterministic epoch fencing of permanently offline replicas. Chapter~\ref{chap:architecture} addresses this gap by coupling a $\delta$-OR-Set join-semilattice with an $O(|M_i| + |E_i|)$ collected-frontier guard and monotonic membership epoch eviction across a hybrid WAN/LAN topology.
